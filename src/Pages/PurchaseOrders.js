@@ -21,6 +21,7 @@ import { computeDocTotals, lineTotal, roundOffOf, formatSignedMoney } from '../u
 import GeneratePoModal from './GeneratePoModal.js';
 import ItemNameAutocomplete from '../components/OrderBook/ItemNameAutocomplete.js';
 import BomItemPicker from '../components/procurement/BomItemPicker.js';
+import SignatoryCard from '../components/procurement/SignatoryCard.js';
 import BomViolationDialog from '../components/procurement/BomViolationDialog.js';
 import BomMatchConfirmDialog from '../components/procurement/BomMatchConfirmDialog.js';
 
@@ -56,6 +57,11 @@ const useThemeVersion = () => {
   return v;
 };
 
+
+// Remembers the signatory this user picked last, so it is pre-selected next time (they can still change it).
+const LAST_SIG_KEY = (uid) => `po.lastSignatory.${uid || 'anon'}`;
+const getLastSig = (uid) => { try { return localStorage.getItem(LAST_SIG_KEY(uid)) || ''; } catch { return ''; } };
+const saveLastSig = (uid, id) => { try { if (id) localStorage.setItem(LAST_SIG_KEY(uid), String(id)); } catch { /* ignore */ } };
 
 const API_BASE_URL = process.env.REACT_APP_API_URL;
 
@@ -458,6 +464,7 @@ const PurchaseOrders = () => {
   const canView    = poPerms.includes('VIEW');
   const canCreate  = poPerms.includes('CREATE');
   const canEdit    = poPerms.includes('EDIT');
+  const canAssignSignatory = (pagePermissions?.AUTHORIZED_SIGNATORIES || []).includes('ASSIGN_TO_PO');
   const canDelete  = poPerms.includes('DELETE');
   const canApprove = poPerms.includes('APPROVE');
   const isViewOnly = canView && !canCreate && !canEdit && !canDelete && !canApprove;
@@ -557,8 +564,12 @@ const PurchaseOrders = () => {
     groupName: '', subGroupName: '', projectId: '',
     orderDate: new Date().toISOString().split('T')[0], expectedDelivery: '',
     paymentTerms: '', shippingAddress: '', notes: '', poRefId: '', items: [], status: 'Draft',
-    documentType: 'PURCHASE_ORDER', scopeOfWork: ''
+    documentType: 'PURCHASE_ORDER', scopeOfWork: '', authorizedSignatoryId: null
   });
+  // Authorized Signatory (Procurement → Authorized Signatories). Options = all active signatories (any Group/Sub-Group). editSig remembers what a PO being edited was saved with + whether it is locked.
+  const [signatoryOptions, setSignatoryOptions] = useState([]);
+  const [signatoryLoading, setSignatoryLoading] = useState(false);
+  const [editSig, setEditSig] = useState({ originalId: null, locked: false, snapshot: null, group: '', subGroup: '' });
   const [showManualItemForm, setShowManualItemForm] = useState(false);
   const [newItem, setNewItem] = useState({ itemName: '', itemDescription: '', hsnCode: '', unit: 'Nos', customUnit: false, quantity: '', unitPrice: '', gst: 18 });
   const [focusedPriceIndex, setFocusedPriceIndex] = useState(null);
@@ -799,6 +810,40 @@ const PurchaseOrders = () => {
     } catch { showError('Failed to load order book items'); setOrderBookItems([]); }
     finally { setLoadingOrderItems(false); }
   };
+
+  // ─── Authorized Signatory: all active configured signatories, independent of Group / Sub-Group ───
+  useEffect(() => {
+    if (!showCreatePOModal || editSig.locked || !canAssignSignatory) {
+      setSignatoryOptions([]);
+      return undefined;
+    }
+    let cancelled = false;
+    (async () => {
+      setSignatoryLoading(true);
+      try {
+        const r = await fetch(
+          `${API_BASE_URL}/authorized-signatories/eligible`,
+          { credentials: 'include', headers: getAuthHeaders() });
+        const d = r.ok ? await r.json() : null;
+        if (cancelled) return;
+        const list = d?.data || [];
+        setSignatoryOptions(list);
+        setCreatePOFormData(prev => {
+          const id = prev.authorizedSignatoryId;
+          if (!id && !isEditMode) {   // new PO: pre-select the signatory this user used last (still changeable)
+            const last = Number(getLastSig(user?.id));
+            return last && list.some(s => s.id === last) ? { ...prev, authorizedSignatoryId: last } : prev;
+          }
+          if (!id || list.some(s => s.id === id)) return prev;
+          // An existing Draft's own (since-deactivated) signatory stays selected.
+          return (isEditMode && id === editSig.originalId) ? prev : { ...prev, authorizedSignatoryId: null };
+        });
+      } catch { if (!cancelled) setSignatoryOptions([]); }
+      finally { if (!cancelled) setSignatoryLoading(false); }
+    })();
+    return () => { cancelled = true; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showCreatePOModal, editSig.locked, canAssignSignatory]);
 
   // ─── Modal change handlers ────────────────────────────────────────────────
   const handleModalGroupChange = (val) => {
@@ -1330,7 +1375,14 @@ const PurchaseOrders = () => {
         expectedDelivery: poData.expectedDelivery ? String(poData.expectedDelivery).slice(0, 10) : '',
         paymentTerms: poData.paymentTerms || '', shippingAddress: poData.deliveryAddress || '',
         notes: poData.notes || '', poRefId: poData.poRefId || '', status: poData.status || 'Draft',
-        documentType: poData.documentType || 'PURCHASE_ORDER', scopeOfWork: poData.scopeOfWork || '', items
+        documentType: poData.documentType || 'PURCHASE_ORDER', scopeOfWork: poData.scopeOfWork || '', items,
+        authorizedSignatoryId: poData.authorizedSignatoryId || null
+      });
+      setEditSig({
+        originalId: poData.authorizedSignatoryId || null,
+        locked: !!poData.signatoryFrozenAt || !['Draft', 'Cancelled'].includes(poData.status || 'Draft'),
+        snapshot: (() => { try { return poData.signatorySnapshot ? JSON.parse(poData.signatorySnapshot) : null; } catch { return null; } })(),
+        group: poData.groupName || '', subGroup: poData.subGroupName || '',
       });
       // Reflect where this PO's items came from so the selector isn't blank on edit.
       setItemSource(poData.quotationId ? 'quotation' : (items.some(i => i.bomLineId) ? 'bom' : 'orderbook'));
@@ -1399,7 +1451,7 @@ const PurchaseOrders = () => {
     const seedSubGroup = subGroupName || '';
     const seedProject  = projectId   || '';
     setModalGroupName(seedGroup); setModalSubGroupName(seedSubGroup); setModalProjectId(seedProject);
-    setCreatePOFormData({ quotationId: '', quotation: null, vendorId: null, vendorName: '', vendorContact: '', groupName: seedGroup, subGroupName: seedSubGroup, projectId: seedProject, orderDate: new Date().toISOString().split('T')[0], expectedDelivery: '', paymentTerms: '', shippingAddress: '', notes: '', poRefId: '', items: [], status: 'Draft', documentType: 'PURCHASE_ORDER', scopeOfWork: '' });
+    setCreatePOFormData({ quotationId: '', quotation: null, vendorId: null, vendorName: '', vendorContact: '', groupName: seedGroup, subGroupName: seedSubGroup, projectId: seedProject, orderDate: new Date().toISOString().split('T')[0], expectedDelivery: '', paymentTerms: '', shippingAddress: '', notes: '', poRefId: '', items: [], status: 'Draft', documentType: 'PURCHASE_ORDER', scopeOfWork: '', authorizedSignatoryId: null });
     setOrderBooks([]); setSelectedOrderBookId(''); setOrderBookItems([]);
     setShowNewVendorForm(false); setShowManualItemForm(false); setQuotations([]);
     setCustomVendorCategory(''); setCustomVendorType('');
@@ -1431,7 +1483,8 @@ const PurchaseOrders = () => {
     setModalGroups([]); setModalSubGroups([]); setModalProjects([]);
     setQuotations([]); setOrderBookItems([]); setShowNewVendorForm(false); setShowManualItemForm(false);
     setCustomVendorCategory(''); setCustomVendorType('');
-    setCreatePOFormData({ quotationId: '', quotation: null, vendorId: null, vendorName: '', vendorContact: '', groupName: '', subGroupName: '', projectId: '', orderDate: new Date().toISOString().split('T')[0], expectedDelivery: '', paymentTerms: '', shippingAddress: '', notes: '', items: [], status: 'Draft', documentType: 'PURCHASE_ORDER', scopeOfWork: '' });
+    setEditSig({ originalId: null, locked: false, snapshot: null, group: '', subGroup: '' }); setSignatoryOptions([]);
+    setCreatePOFormData({ quotationId: '', quotation: null, vendorId: null, vendorName: '', vendorContact: '', groupName: '', subGroupName: '', projectId: '', orderDate: new Date().toISOString().split('T')[0], expectedDelivery: '', paymentTerms: '', shippingAddress: '', notes: '', items: [], status: 'Draft', documentType: 'PURCHASE_ORDER', scopeOfWork: '', authorizedSignatoryId: null });
     setOrderBooks([]); setSelectedOrderBookId(''); setOrderBookItems([]);
     setItemsStepUnlocked(false);
     setPoFileUpload(null);
@@ -1529,6 +1582,12 @@ const PurchaseOrders = () => {
     if (!selectedItems.every(i => i.quantity && parseFloat(i.quantity) > 0)) { showWarning('All selected items must have quantity > 0'); return; }
     if (selectedItems.some(i => !i.unitPrice || parseFloat(i.unitPrice) === 0)) { showWarning('Please enter unit price for all selected items'); return; }
     if (!createPOFormData.expectedDelivery) { showWarning('Expected delivery date is required'); return; }
+    // Authorized Signatory is mandatory for new POs and for Draft edits by a user who can assign one.
+    // (The server re-checks everything: permission, active, Group/Sub-Group eligibility, lock.)
+    if (!editSig.locked && !createPOFormData.authorizedSignatoryId && (!isEditMode || canAssignSignatory)) {
+      showWarning(canAssignSignatory ? 'Please select an Authorized Signatory' : 'You do not have permission to assign an Authorized Signatory, which is required to create a PO');
+      return;
+    }
     setLoading(true);
     try {
       // NOTE: bomLineId / bomItemId / variantId / make MUST be forwarded. This map is
@@ -1649,7 +1708,8 @@ const PurchaseOrders = () => {
         paymentTerms: createPOFormData.paymentTerms, shippingAddress: createPOFormData.shippingAddress,
         notes: createPOFormData.notes, poRefId: createPOFormData.poRefId || null, items: poItems, status: createPOFormData.status || 'Draft', paymentStatus: 'Pending',
         documentType: createPOFormData.documentType || 'PURCHASE_ORDER',
-        scopeOfWork: createPOFormData.documentType === 'WORK_ORDER' ? (createPOFormData.scopeOfWork || '').trim() || null : null
+        scopeOfWork: createPOFormData.documentType === 'WORK_ORDER' ? (createPOFormData.scopeOfWork || '').trim() || null : null,
+        authorizedSignatoryId: createPOFormData.authorizedSignatoryId || null
       };
       let response;
       if (isEditMode && editingPOId) {
@@ -2664,6 +2724,51 @@ const PurchaseOrders = () => {
                   </div>
                 </div>
                 {loadingOrderItems && <div style={{ marginTop: '12px', padding: '10px', background: __sbg('#dbeafe'), borderRadius: '6px', fontSize: '13px', color: __stc('#1e40af') }}>🔄 Loading quotations and order books...</div>}
+
+                {/* Authorized Signatory — drives the signatory, contact block and signature on the generated PO */}
+                {(() => {
+                  const selId = createPOFormData.authorizedSignatoryId;
+                  const fromList = signatoryOptions.find(s => s.id === selId);
+                  // Issued POs show what was frozen on them; Drafts show the live master record.
+                  const detail = editSig.locked ? editSig.snapshot
+                    : (fromList || (selId && selId === editSig.originalId ? editSig.snapshot : null));
+                  const options = signatoryOptions.map(s => ({ value: String(s.id), label: `${s.fullName} — ${s.designation}` }));
+                  if (selId && !fromList && selId === editSig.originalId && editSig.snapshot) {
+                    options.unshift({ value: String(selId), label: `${editSig.snapshot.fullName} — ${editSig.snapshot.designation} (inactive)` });
+                  }
+                  return (
+                    <div style={{ marginTop: '16px' }}>
+                      <div className="po-form-group" style={{ maxWidth: 520 }}>
+                        <label>Authorized Signatory {editSig.locked ? '' : '*'}</label>
+                        {editSig.locked ? (
+                          <div style={{ fontSize: 13, color: __stc('#64748b') }}>
+                            {editSig.snapshot ? 'Locked — this PO has been issued; the signatory cannot be changed.' : 'Issued before authorized signatories were introduced — none recorded.'}
+                          </div>
+                        ) : (
+                          <FilterSelect
+                            value={selId ? String(selId) : ''}
+                            options={options}
+                            placeholder={!canAssignSignatory ? 'No permission to assign'
+                              : signatoryLoading ? 'Loading…'
+                              : options.length ? 'Select Authorized Signatory' : 'No active authorized signatory configured'}
+                            disabled={!canAssignSignatory || signatoryLoading}
+                            onChange={(v) => { saveLastSig(user?.id, v); setCreatePOFormData(prev => ({ ...prev, authorizedSignatoryId: v ? Number(v) : null })); }}
+                            searchable={true}
+                          />
+                        )}
+                      </div>
+                      {detail && selId && (
+                        <SignatoryCard
+                          detail={detail}
+                          imageUrl={editSig.locked || !fromList
+                            ? `${API_BASE_URL}/authorized-signatories/po/${editingPOId}/signature`
+                            : `${API_BASE_URL}/authorized-signatories/${selId}/signature`}
+                          headers={getAuthHeaders()}
+                        />
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* ─── Edit-mode Project Change Warning Banner ──────────────────── */}
@@ -3327,6 +3432,7 @@ const PurchaseOrders = () => {
         onGenerated={() => { fetchPurchaseOrders(); }}
         showSuccess={showSuccess}
         showError={showError}
+        showWarning={showWarning}
       />
 
       <BomItemPicker

@@ -1,5 +1,7 @@
+import { useAuth } from '../hooks/useAuth.js';
 import React, { useState, useEffect } from 'react';
 import { COMMON_UNITS, isCustomUnit } from '../components/Dropdowns/Unittypedropdown.js';
+import SignatoryCard from '../components/procurement/SignatoryCard.js';
 import { computeDocTotals, taxRowsByRate, lineSubtotalPaise, lineTaxPaise, toPaise, fromPaise, roundPaiseToRupee, formatMoney, formatSignedMoney } from '../utils/money';
 
 // ─── Dark theme helpers (mirror PurchaseOrders.js convention) ───────────────
@@ -125,7 +127,6 @@ const SESOLA_SHIP_PHONE = '7032223920';
 
 // Editable "from" (SESOLA) defaults.
 const SESOLA_GST = 'GST: 36AAYCS6860P1Z2';
-const SESOLA_CONTACT = 'Contact person: Mr. G Sudhakar\nEmail ID: sudhakar@sesolaenergy.com\nPhone: +91 9247598798';
 
 const DEFAULT_TERMS = [
   'Price is firm till the 100% supply.',
@@ -154,13 +155,16 @@ const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
  * fully editable), then calls POST /purchase-orders/{id}/generate-document.
  * On success the PDF is stored on the PO and served by the existing view/download routes.
  */
-export default function GeneratePoModal({ open, po, vendor, authHeaders, onClose, onGenerated, showSuccess, showError }) {
+// Remembers the signatory this user picked last, so it is pre-selected next time (they can still change it).
+const LAST_SIG_KEY = (uid) => `po.lastSignatory.${uid || 'anon'}`;
+const getLastSig = (uid) => { try { return localStorage.getItem(LAST_SIG_KEY(uid)) || ''; } catch { return ''; } };
+const saveLastSig = (uid, id) => { try { if (id) localStorage.setItem(LAST_SIG_KEY(uid), String(id)); } catch { /* ignore */ } };
+
+export default function GeneratePoModal({ open, po, vendor, authHeaders, onClose, onGenerated, showSuccess, showError, showWarning }) {
+  const { user: authUser } = useAuth();
   useThemeVersion();
   const [form, setForm] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [stamps, setStamps] = useState(['sesola_stamp.png']);
-  const [newStampName, setNewStampName] = useState('');
-  const [pendingStampFile, setPendingStampFile] = useState(null); // chosen but not yet uploaded
 
   useEffect(() => {
     if (!open || !po) return;
@@ -200,12 +204,10 @@ export default function GeneratePoModal({ open, po, vendor, authHeaders, onClose
           adjustments: (saved.adjustments || []).map(a => ({ label: a.label || '', amount: a.amount ?? '' })),
           bankAccountName: saved.bankAccountName || '', bankName: saved.bankName || '', bankBranch: saved.bankBranch || '',
           bankAccountNo: saved.bankAccountNo || '', bankIfsc: saved.bankIfsc || '',
-          signatoryName: saved.signatoryName || 'G Sudhakar', signatoryTitle: saved.signatoryTitle || 'Manager-Procurement',
-          signatoryPhone: saved.signatoryPhone || '+91-9247598798',
           companyName: saved.companyName || SESOLA_NAME, companyAddress: saved.companyAddress || SESOLA_ADDR,
-          companyGst: saved.companyGst || SESOLA_GST, companyContact: saved.companyContact || SESOLA_CONTACT,
+          companyGst: saved.companyGst || SESOLA_GST,
           terms: (saved.terms && saved.terms.length) ? saved.terms.slice() : DEFAULT_TERMS.slice(),
-          stampFileName: saved.stampFileName || 'sesola_stamp.png',
+          stampFileName: (saved.stampFileName && saved.stampFileName !== 'sesola_stamp.png') ? saved.stampFileName : '',
           // Scope text comes from the live PO (like items); the include choice is remembered.
           scopeOfWork: po.scopeOfWork || saved.scopeOfWork || '',
           includeScopeOfWork: saved.includeScopeOfWork ?? true,
@@ -243,25 +245,38 @@ export default function GeneratePoModal({ open, po, vendor, authHeaders, onClose
       gstPercent: 18,
       adjustments: [],
       bankAccountName: vendor?.name || '', bankName: '', bankBranch: '', bankAccountNo: '', bankIfsc: '',
-      signatoryName: 'G Sudhakar', signatoryTitle: 'Manager-Procurement', signatoryPhone: '+91-9247598798',
-      companyName: SESOLA_NAME, companyAddress: SESOLA_ADDR, companyGst: SESOLA_GST, companyContact: SESOLA_CONTACT,
+      companyName: SESOLA_NAME, companyAddress: SESOLA_ADDR, companyGst: SESOLA_GST,
       terms: DEFAULT_TERMS.slice(),
-      stampFileName: 'sesola_stamp.png',
+      stampFileName: '',
       scopeOfWork: po.scopeOfWork || '',
       includeScopeOfWork: true,
     });
   }, [open, po, vendor]);
 
-  // Load available stamps whenever the modal opens.
+  // Authorized signatory: normally already saved on the PO. Only a Draft PO with none (created before
+  // this feature) asks for a pick here; issued POs are never altered.
+  const [sigPick, setSigPick] = useState('');
+  const [sigOptions, setSigOptions] = useState(null);
+  const sigDetail = (() => { try { return po?.signatorySnapshot ? JSON.parse(po.signatorySnapshot) : null; } catch { return null; } })();
+  const sigLocked = !!po && (!!po.signatoryFrozenAt || !['Draft', 'Cancelled'].includes(po.status || 'Draft'));
+  const needsPick = !!po && (!sigDetail || !sigLocked);   // Draft: always choosable; issued PO with none: one-time pick
   useEffect(() => {
-    if (!open) return;
+    setSigPick(po?.authorizedSignatoryId && !sigLocked ? String(po.authorizedSignatoryId) : ''); setSigOptions(null);
+    if (!open || !needsPick) return;
     (async () => {
       try {
-        const r = await fetch(`${API_BASE_URL}/purchase-orders/stamps`, { credentials: 'include', headers: authHeaders });
-        if (r.ok) { const d = await r.json(); if (Array.isArray(d.stamps) && d.stamps.length) setStamps(d.stamps); }
-      } catch { /* keep default */ }
+        const r = await fetch(`${API_BASE_URL}/authorized-signatories/eligible`,
+          { credentials: 'include', headers: authHeaders });
+        const d = r.ok ? await r.json() : null;
+        const list = d?.data || [];
+        setSigOptions(list);
+        // Pre-select the signatory this user used last time (only if still active and nothing is chosen yet).
+        const last = getLastSig(authUser?.id);
+        if (last && list.some(x => String(x.id) === last)) setSigPick(cur => cur || last);
+      } catch { setSigOptions([]); }
     })();
-  }, [open]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, po?.id, needsPick]);
 
   if (!open || !form) return null;
 
@@ -277,22 +292,6 @@ export default function GeneratePoModal({ open, po, vendor, authHeaders, onClose
   const addTerm = () => setForm(f => ({ ...f, terms: [...f.terms, ''] }));
   const rmTerm = (i) => setForm(f => ({ ...f, terms: f.terms.filter((_, idx) => idx !== i) }));
   const resetTerms = () => setForm(f => ({ ...f, terms: DEFAULT_TERMS.slice() }));
-
-  // Upload the pending stamp (called at Generate time). Returns the stored file name.
-  // Throws on failure so the caller can stop before generating.
-  const uploadPendingStamp = async () => {
-    const name = (newStampName || '').trim();
-    const fd = new FormData();
-    fd.append('file', pendingStampFile);
-    fd.append('name', name);
-    const r = await fetch(`${API_BASE_URL}/purchase-orders/stamps/upload`, {
-      method: 'POST', credentials: 'include', headers: authHeaders, body: fd,
-    });
-    let d = {};
-    try { d = await r.json(); } catch { /* non-JSON */ }
-    if (!r.ok || !d.stampFileName) throw new Error(d.error || 'Stamp upload failed');
-    return d.stampFileName;
-  };
 
   /*
    * The document's money, in integer paise so this preview shows exactly what the
@@ -323,24 +322,10 @@ export default function GeneratePoModal({ open, po, vendor, authHeaders, onClose
   const generate = async () => {
     if (!form.vendorName.trim()) { showError('Vendor name is required'); return; }
     if (!form.items.some(it => (it.description || '').trim())) { showError('At least one line item is required'); return; }
-    // A newly chosen stamp requires a name and is uploaded first; if it fails, stop.
-    if (pendingStampFile && !(newStampName || '').trim()) { showError('Please enter a name for the new stamp'); return; }
+    if (needsPick && !sigPick) { (showWarning || showError)('Select an Authorized Signatory before generating the document'); return; }
     setBusy(true);
     try {
-      let stampToUse = form.stampFileName || 'sesola_stamp.png';
-      if (pendingStampFile) {
-        try {
-          stampToUse = await uploadPendingStamp();
-          setStamps(prev => prev.includes(stampToUse) ? prev : [...prev, stampToUse]);
-          set('stampFileName', stampToUse);
-          setPendingStampFile(null);
-          setNewStampName('');
-        } catch (se) {
-          setBusy(false);
-          showError(se.message || 'Stamp upload failed — PO not generated');
-          return;
-        }
-      }
+      const stampToUse = '';   // no company stamp any more — the signatory's own signature is printed
       const payload = {
         docTitle: isWO ? 'WORK ORDER' : 'PURCHASE ORDER',
         // Blank or unticked → null, and the PDF leaves the section out.
@@ -368,9 +353,10 @@ export default function GeneratePoModal({ open, po, vendor, authHeaders, onClose
         adjustments: form.adjustments.filter(a => (a.label || '').trim() || a.amount).map(a => ({ label: a.label, amount: num(a.amount) })),
         bankAccountName: form.bankAccountName, bankName: form.bankName, bankBranch: form.bankBranch,
         bankAccountNo: form.bankAccountNo, bankIfsc: form.bankIfsc,
-        signatoryName: form.signatoryName, signatoryTitle: form.signatoryTitle, signatoryPhone: form.signatoryPhone,
         companyName: form.companyName, companyAddress: form.companyAddress,
-        companyGst: form.companyGst, companyContact: form.companyContact,
+        companyGst: form.companyGst,
+        // Signatory, signature and contact block come from the PO's authorized signatory, server-side.
+        authorizedSignatoryId: sigPick || null,
         terms: (form.terms || []).map(t => (t || '').trim()).filter(Boolean),
         stampFileName: stampToUse,
       };
@@ -415,15 +401,7 @@ export default function GeneratePoModal({ open, po, vendor, authHeaders, onClose
               <div><label style={L}>Company Name</label><input style={I} value={form.companyName} onChange={e => set('companyName', e.target.value)} /></div>
               <div><label style={L}>Company GST</label><input style={I} value={form.companyGst} onChange={e => set('companyGst', e.target.value)} /></div>
             </div>
-            <div style={{ ...grid2, marginTop: 10 }}>
-              <div><label style={L}>Company Address</label><textarea style={TA} value={form.companyAddress} onChange={e => set('companyAddress', e.target.value)} /></div>
-              <div><label style={L}>Contact Block (person / email / phone)</label><textarea style={TA} value={form.companyContact} onChange={e => set('companyContact', e.target.value)} /></div>
-            </div>
-            <div style={{ ...grid2, marginTop: 10 }}>
-              <div><label style={L}>Signatory Name</label><input style={I} value={form.signatoryName} onChange={e => set('signatoryName', e.target.value)} /></div>
-              <div><label style={L}>Signatory Title</label><input style={I} value={form.signatoryTitle} onChange={e => set('signatoryTitle', e.target.value)} /></div>
-            </div>
-            <div style={{ marginTop: 10 }}><label style={L}>Signatory Phone</label><input style={I} value={form.signatoryPhone} onChange={e => set('signatoryPhone', e.target.value)} /></div>
+            <div style={{ marginTop: 10 }}><label style={L}>Company Address</label><textarea style={TA} value={form.companyAddress} onChange={e => set('companyAddress', e.target.value)} /></div>
           </div>
 
           {/* PO meta */}
@@ -595,30 +573,34 @@ export default function GeneratePoModal({ open, po, vendor, authHeaders, onClose
 
           {/* Stamp picker + upload */}
           <div style={card}>
-            <div style={{ fontWeight: 700, marginBottom: 8, color: __stc('#0f172a') }}>Stamp</div>
-            <div style={grid2}>
-              <div>
-                <label style={L}>Select stamp</label>
-                <select style={I} value={form.stampFileName} onChange={e => set('stampFileName', e.target.value)}>
-                  {stamps.map(s => <option key={s} value={s}>{s === 'sesola_stamp.png' ? 'SESOLA (default)' : s}</option>)}
-                </select>
-              </div>
-              <div>
-                <label style={L}>Upload new stamp {pendingStampFile ? <span style={{ color: __stc('#ef4444') }}>(name required)</span> : ''}</label>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <input style={{ ...I, flex: 1, borderColor: (pendingStampFile && !(newStampName || '').trim()) ? __stc('#ef4444') : __sbg('#cbd5e1') }}
-                    placeholder="Name (required for new stamp)" value={newStampName} onChange={e => setNewStampName(e.target.value)} />
-                  <label style={{ padding: '7px 10px', border: `1px solid ${__stc('#2563eb')}`, color: __stc('#2563eb'), borderRadius: 6, cursor: 'pointer', fontSize: 12, whiteSpace: 'nowrap' }}>
-                    {pendingStampFile ? 'Change' : 'Choose'}
-                    <input type="file" accept="image/*" style={{ display: 'none' }}
-                      onChange={e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) setPendingStampFile(f); }} />
-                  </label>
-                </div>
-                {pendingStampFile
-                  ? <div style={{ fontSize: 11, color: __stc('#2563eb'), marginTop: 4 }}>Selected: {pendingStampFile.name} — will be saved and applied when you click {po.poDocPayload ? 'Re-generate' : 'Generate'}.
-                      <button onClick={() => setPendingStampFile(null)} style={{ marginLeft: 6, background: 'none', border: 'none', color: __stc('#ef4444'), cursor: 'pointer', fontSize: 11 }}>clear</button></div>
-                  : <div style={{ fontSize: 11, color: __stc('#94a3b8'), marginTop: 4 }}>Enter a name and choose an image. PNG with transparent background works best.</div>}
-              </div>
+            <div style={{ fontWeight: 700, marginBottom: 8, color: __stc('#0f172a') }}>Stamp &amp; Signature</div>
+            <div style={{ marginBottom: 12 }}>
+              <label style={L}>Whose stamp / signature is required? {sigDetail && sigLocked ? '' : '*'}</label>
+              {sigDetail && sigLocked ? (
+                <SignatoryCard
+                  detail={sigDetail}
+                  imageUrl={`${API_BASE_URL}/authorized-signatories/po/${po.id}/signature`}
+                  headers={authHeaders}
+                  note="Locked — this PO has been issued."
+                />
+              ) : (
+                <>
+                  {sigLocked && !sigDetail && (
+                    <div style={{ fontSize: 13, color: __stc('#92400e'), background: __stc('#fef3c7'), border: '1px solid #fcd34d', borderRadius: 6, padding: '8px 10px', marginBottom: 8 }}>
+                      ⚠ This PO was issued without an authorized signatory. Pick one to add it and re-generate the document; once saved it is locked like any issued PO.
+                    </div>
+                  )}
+                  <select style={I} value={sigPick} onChange={e => { setSigPick(e.target.value); saveLastSig(authUser?.id, e.target.value); }}>
+                    <option value="">{sigOptions === null ? 'Loading…' : (sigOptions.length ? 'Select authorized signatory' : 'No active authorized signatory configured')}</option>
+                    {(sigOptions || []).map(sg => <option key={sg.id} value={sg.id}>{sg.fullName} — {sg.designation}</option>)}
+                  </select>
+                  {sigPick && sigOptions && sigOptions.find(sg => String(sg.id) === String(sigPick)) && <SignatoryCard
+                    detail={sigOptions.find(sg => String(sg.id) === String(sigPick))}
+                    imageUrl={`${API_BASE_URL}/authorized-signatories/${sigPick}/signature`}
+                    headers={authHeaders}
+                  />}
+                </>
+              )}
             </div>
           </div>
 
