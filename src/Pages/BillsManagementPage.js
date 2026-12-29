@@ -57,11 +57,6 @@ const useThemeVersion = () => {
 
 const API_BASE_URL = process.env.REACT_APP_API_URL;
 
-// Uploads are stored as a BLOB on the bill row and leave billFilePath null, so the
-// presence of a document must never be tested on billFilePath alone — the backend
-// sends hasFile; billFilePath/billFileName only cover older rows.
-const billHasFile = (b) => !!(b && (b.hasFile || b.billFilePath || b.billFileName));
-
 // ── Date constants ────────────────────────────────────────────────────────────
 const _BR_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const _BR_DAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
@@ -431,12 +426,18 @@ const BillsManagementPage = () => {
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [showFileViewModal, setShowFileViewModal] = useState(false);
   const [fileViewUrl, setFileViewUrl] = useState(null);
+  const [fileViewName, setFileViewName] = useState(null); // name for the preview's Download
   const [editMode, setEditMode] = useState(false);
   const [formData, setFormData] = useState(null);
   const [paymentData, setPaymentData] = useState(null);
   // PO-item suggestion dropdown for the Edit Bill modal
   const [availablePoItems, setAvailablePoItems] = useState([]); // raw items from the linked PO
-  const [selectedFile, setSelectedFile] = useState(null);
+  // A bill can carry many documents. selectedFiles are new ones picked in the form;
+  // billFiles are the bill's saved ones (primary first); filesToRemove are saved ones
+  // the user struck out in the form — removed only when the form is saved.
+  const [selectedFiles, setSelectedFiles] = useState([]);
+  const [billFiles, setBillFiles] = useState([]);
+  const [filesToRemove, setFilesToRemove] = useState([]);
 
   // Modal dropdown states (completely independent)
   const [modalGroupName, setModalGroupName] = useState('');
@@ -910,6 +911,7 @@ const BillsManagementPage = () => {
         if (!bill.paymentHistory) bill.paymentHistory = [];
         setSelectedBill(bill);
         setShowDetailDrawer(true);
+        loadBillFiles(bill.id);
       } else {
         showError('Failed to fetch bill details');
       }
@@ -961,7 +963,9 @@ const BillsManagementPage = () => {
     setModalProjects([]);
     setModalVendors([]);
     setModalPurchaseOrders([]);
-    setSelectedFile(null);
+    setSelectedFiles([]);
+    setBillFiles([]);
+    setFilesToRemove([]);
 
     // Fetch groups (always needed)
     await fetchModalGroups();
@@ -1114,7 +1118,10 @@ const BillsManagementPage = () => {
       });
 
       setShowDetailDrawer(false);
-      setSelectedFile(null);   // ← clear any previously selected file from another bill
+      // Clear files picked for another bill, then load this bill's saved ones.
+      setSelectedFiles([]);
+      setFilesToRemove([]);
+      loadBillFiles(bill.id);
       setShowCreateEditModal(true);
 
     } catch (error) {
@@ -1261,8 +1268,8 @@ const BillsManagementPage = () => {
       if (response.ok) {
         const savedBill = await response.json();
 
-        if (selectedFile && savedBill.id) {
-          await uploadBillFile(savedBill.id, selectedFile);
+        if (savedBill.id) {
+          await syncBillFiles(savedBill.id);
         }
 
         showSuccess(editMode ? 'Bill updated successfully' : 'Bill created successfully');
@@ -1281,67 +1288,75 @@ const BillsManagementPage = () => {
     }
   };
 
-  // Upload bill file
-  const uploadBillFile = async (billId, file) => {
-    const formDataFile = new FormData();
-    formDataFile.append('file', file);
+  // ========== BILL FILES ==========
+  // fileId is an attachment id, or "primary" for the bill's original document.
+  const billFileUrl = (billId, fileId, mode) =>
+    `${API_BASE_URL}/bills/${billId}/files/${encodeURIComponent(fileId)}/${mode}`;
 
-    const headers = {
-      'Authorization': `Bearer ${localStorage.getItem('authToken')}`,
-      'X-User-Id': user?.id || localStorage.getItem('userId'),
-      'X-User-Role': user?.role || localStorage.getItem('userRole')
-    };
-
+  const loadBillFiles = async (billId) => {
+    if (!billId) { setBillFiles([]); return; }
     try {
-      const response = await fetch(`${API_BASE_URL}/bills/${billId}/upload`, {
-        method: 'POST',
-        headers,
-        credentials: "include",
-        body: formDataFile
+      const r = await fetch(`${API_BASE_URL}/bills/${billId}/files`, {
+        credentials: 'include', headers: getAuthHeaders()
       });
+      setBillFiles(r.ok ? await r.json() : []);
+    } catch { setBillFiles([]); }
+  };
 
-      if (response.ok) {
-        showSuccess('File uploaded successfully');
-      } else {
-        showError('File upload failed');
-      }
-    } catch (error) {
-      console.error('Error uploading file:', error);
-      showError('Error uploading file');
+  /**
+   * After the bill itself is saved: drop the files struck out in the form, then
+   * upload the newly picked ones — one request per file, so several 10 MB files
+   * never exceed the server's request-size cap together. Reports what failed
+   * by name; the bill is already saved either way.
+   */
+  const syncBillFiles = async (billId) => {
+    const failed = [];
+    for (const id of filesToRemove) {
+      try {
+        const r = await fetch(`${API_BASE_URL}/bills/${billId}/files/${encodeURIComponent(id)}`, {
+          method: 'DELETE', credentials: 'include', headers: getAuthHeaders()
+        });
+        if (!r.ok) failed.push(`remove ${billFiles.find(x => String(x.id) === String(id))?.fileName || id}`);
+      } catch { failed.push(`remove ${id}`); }
+    }
+    for (const file of selectedFiles) {
+      const body = new FormData();
+      body.append('files', file);
+      try {
+        // No Content-Type header: the browser sets the multipart boundary itself.
+        const r = await fetch(`${API_BASE_URL}/bills/${billId}/files`, {
+          method: 'POST', credentials: 'include', body
+        });
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          failed.push(`${file.name}${err.error ? ` (${err.error})` : ''}`);
+        }
+      } catch { failed.push(file.name); }
+    }
+    if (failed.length) showError(`Bill saved, but these files failed: ${failed.join(', ')}`);
+    else if (selectedFiles.length) {
+      showSuccess(`${selectedFiles.length} file${selectedFiles.length === 1 ? '' : 's'} uploaded`);
     }
   };
 
-  // View bill file in modal — blob approach (bypasses X-Frame-Options)
-  const handleViewFile = async (billId) => {
+  // View a bill file in the preview modal — blob approach (bypasses X-Frame-Options)
+  const handleViewFile = async (billId, file) => {
     try {
-      const r = await fetch(`${API_BASE_URL}/bills/${billId}/view`, {
+      const r = await fetch(billFileUrl(billId, file.id, 'view'), {
         credentials: 'include', headers: getAuthHeaders()
       });
       if (!r.ok) { showError('File not found or could not be loaded'); return; }
       const blob = await r.blob();
-      const blobUrl = window.URL.createObjectURL(blob);
-      setFileViewUrl(blobUrl);
+      setFileViewUrl(window.URL.createObjectURL(blob));
+      setFileViewName(file.fileName || 'bill-document');
       setShowFileViewModal(true);
     } catch { showError('Failed to load bill document'); }
   };
 
-  // Open bill file in a new browser tab — blob approach
-  const handleOpenFileInTab = async (billId) => {
+  // Download a bill file — blob approach
+  const handleDownloadFile = async (billId, file) => {
     try {
-      const r = await fetch(`${API_BASE_URL}/bills/${billId}/view`, {
-        credentials: 'include', headers: getAuthHeaders()
-      });
-      if (!r.ok) { showError('File not found'); return; }
-      const blob = await r.blob();
-      const blobUrl = window.URL.createObjectURL(blob);
-      window.open(blobUrl, '_blank');
-    } catch { showError('Failed to open bill document'); }
-  };
-
-  // Download bill file — blob approach
-  const handleDownloadFile = async (billId, fileName) => {
-    try {
-      const r = await fetch(`${API_BASE_URL}/bills/${billId}/download`, {
+      const r = await fetch(billFileUrl(billId, file.id, 'download'), {
         credentials: 'include', headers: getAuthHeaders()
       });
       if (!r.ok) { showError('File not found'); return; }
@@ -1349,13 +1364,15 @@ const BillsManagementPage = () => {
       const blobUrl = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = blobUrl;
-      link.download = fileName || 'bill-document';
+      link.download = file.fileName || 'bill-document';
       document.body.appendChild(link);
       link.click();
       window.URL.revokeObjectURL(blobUrl);
       document.body.removeChild(link);
     } catch { showError('Failed to download bill document'); }
   };
+
+  const fmtFileSize = (bytes) => (bytes ? `${(bytes / 1024).toFixed(1)} KB` : '');
 
   // Add payment
   const handleAddPayment = (bill) => {
@@ -1611,24 +1628,23 @@ const BillsManagementPage = () => {
     });
   };
 
-  // File input change
+  // File input change — several files at a time, added to those already picked.
   const handleFileChange = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      if (file.size > 10 * 1024 * 1024) {
-        showWarning('File size exceeds 10MB limit');
-        e.target.value = null;
-        return;
-      }
-
-      const validTypes = ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg'];
-      if (!validTypes.includes(file.type)) {
-        showWarning('Invalid file type. Only PDF, PNG, JPG allowed');
-        e.target.value = null;
-        return;
-      }
-
-      setSelectedFile(file);
+    const picked = Array.from(e.target.files || []);
+    e.target.value = null; // so picking the same file again still fires onChange
+    const validTypes = ['application/pdf', 'image/png', 'image/jpeg', 'image/jpg'];
+    const ok = [];
+    for (const file of picked) {
+      if (file.size > 10 * 1024 * 1024) { showWarning(`${file.name}: exceeds the 10MB limit`); continue; }
+      if (!validTypes.includes(file.type)) { showWarning(`${file.name}: only PDF, PNG, JPG allowed`); continue; }
+      ok.push(file);
+    }
+    if (ok.length) {
+      setSelectedFiles(prev => [
+        ...prev,
+        // The same file picked twice is one file.
+        ...ok.filter(f => !prev.some(p => p.name === f.name && p.size === f.size)),
+      ]);
     }
   };
 
@@ -2599,41 +2615,73 @@ const BillsManagementPage = () => {
 
               {/* File Upload */}
               <div className="bill-form-section">
-                <h3 className="bill-form-section-title">Bill Document</h3>
-                {editMode && billHasFile(formData) && (
-                  <div className="bill-edit-existing-file">
-                    <div className="bill-edit-existing-file-info">
-                      <FileText size={16} />
-                      <span>{formData.billFileName || 'Uploaded document'}</span>
-                      {formData.billFileSize && (
-                        <span className="bill-edit-file-size">({(formData.billFileSize / 1024).toFixed(1)} KB)</span>
-                      )}
-                    </div>
-                    <div className="bill-edit-existing-file-actions">
-                      <button
-                        type="button"
-                        className="bill-edit-file-btn bill-edit-file-btn-view"
-                        onClick={() => handleViewFile(formData.id)}
-                      >
-                        <Eye size={13} /> View File
-                      </button>
-                    </div>
+                <h3 className="bill-form-section-title">Bill Documents</h3>
+                {editMode && billFiles.length > 0 && (
+                  <div className="bill-file-list">
+                    {billFiles.map(file => {
+                      const removing = filesToRemove.includes(String(file.id));
+                      return (
+                        <div key={file.id} className={`bill-edit-existing-file${removing ? ' bill-file-removing' : ''}`}>
+                          <div className="bill-edit-existing-file-info">
+                            <FileText size={16} />
+                            <span>{file.fileName}</span>
+                            {file.fileSize ? <span className="bill-edit-file-size">({fmtFileSize(file.fileSize)})</span> : null}
+                            {removing && <span className="bill-file-removing-tag">removed on save</span>}
+                          </div>
+                          <div className="bill-edit-existing-file-actions">
+                            {!removing && (
+                              <button type="button" className="bill-edit-file-btn bill-edit-file-btn-view"
+                                onClick={() => handleViewFile(formData.id, file)}>
+                                <Eye size={13} /> View
+                              </button>
+                            )}
+                            <button type="button" className="bill-edit-file-btn"
+                              title={removing ? 'Keep this file' : 'Remove this file when the bill is saved'}
+                              onClick={() => setFilesToRemove(prev => removing
+                                ? prev.filter(x => x !== String(file.id))
+                                : [...prev, String(file.id)])}>
+                              {removing ? 'Undo' : <><Trash2 size={13} /> Remove</>}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
-                <div className="bill-form-field" style={{ marginTop: editMode && billHasFile(formData) ? 10 : 0 }}>
+                <div className="bill-form-field" style={{ marginTop: editMode && billFiles.length > 0 ? 10 : 0 }}>
                   <label className="bill-form-label">
-                    {editMode && billHasFile(formData) ? 'Replace Document (PDF, PNG, JPG - Max 10MB)' : 'Upload Bill (PDF, PNG, JPG - Max 10MB)'}
+                    {editMode && billFiles.length > 0 ? 'Add more documents' : 'Upload bill documents'} (PDF, PNG, JPG — max 10MB each; pick several at once)
                   </label>
                   <input
                     className="bill-form-file-input"
                     type="file"
+                    multiple
                     accept=".pdf,.png,.jpg,.jpeg"
                     onChange={handleFileChange}
                   />
-                  {selectedFile && (
-                    <p className="bill-form-file-selected">✓ {selectedFile.name} selected</p>
+                  {selectedFiles.length > 0 && (
+                    <div className="bill-file-list" style={{ marginTop: 8 }}>
+                      {selectedFiles.map((file, i) => (
+                        <div key={`${file.name}-${file.size}-${i}`} className="bill-edit-existing-file bill-file-new">
+                          <div className="bill-edit-existing-file-info">
+                            <Upload size={14} />
+                            <span>{file.name}</span>
+                            <span className="bill-edit-file-size">({fmtFileSize(file.size)})</span>
+                          </div>
+                          <div className="bill-edit-existing-file-actions">
+                            <button type="button" className="bill-edit-file-btn" title="Don't upload this file"
+                              onClick={() => setSelectedFiles(prev => prev.filter((_, j) => j !== i))}>
+                              <X size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                      <p className="bill-form-file-selected">
+                        ✓ {selectedFiles.length} file{selectedFiles.length === 1 ? '' : 's'} will be uploaded when you save
+                      </p>
+                    </div>
                   )}
-                  {editMode && !billHasFile(formData) && !selectedFile && (
+                  {editMode && billFiles.length === 0 && selectedFiles.length === 0 && (
                     <p className="bill-form-file-hint">No document uploaded yet.</p>
                   )}
                 </div>
@@ -2854,29 +2902,31 @@ const BillsManagementPage = () => {
                 )}
               </div>
 
-              {/* Bill Document */}
-              {billHasFile(selectedBill) && (
+              {/* Bill Documents — the primary file first, then every attachment */}
+              {billFiles.length > 0 && (
                 <div className="procurement-bills-received-drawer-section">
-                  <h3>Bill Document</h3>
+                  <h3>Bill Documents ({billFiles.length})</h3>
                   <div className="procurement-bills-received-attachments">
-                    <div className="procurement-bills-received-attachment-item">
-                      <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <FileText size={16} /> {selectedBill.billFileName}
-                        {selectedBill.billFileSize && (
-                          <span style={{ fontSize: 11, color: __stc('#94a3b8') }}>
-                            ({(selectedBill.billFileSize / 1024).toFixed(1)} KB)
-                          </span>
-                        )}
-                      </span>
-                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                        <button
-                          className="procurement-bills-received-btn-link"
-                          onClick={() => handleViewFile(selectedBill.id)}
-                        >
-                          <Eye size={14} /> View File
-                        </button>
+                    {billFiles.map(file => (
+                      <div key={file.id} className="procurement-bills-received-attachment-item">
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                          <FileText size={16} /> {file.fileName}
+                          {file.fileSize ? (
+                            <span style={{ fontSize: 11, color: __stc('#94a3b8') }}>({fmtFileSize(file.fileSize)})</span>
+                          ) : null}
+                        </span>
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          <button className="procurement-bills-received-btn-link"
+                            onClick={() => handleViewFile(selectedBill.id, file)}>
+                            <Eye size={14} /> View
+                          </button>
+                          <button className="procurement-bills-received-btn-link"
+                            onClick={() => handleDownloadFile(selectedBill.id, file)}>
+                            <Download size={14} /> Download
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    ))}
                   </div>
                 </div>
               )}
@@ -2929,15 +2979,6 @@ const BillsManagementPage = () => {
                   <div style={{ padding: '8px 12px', background: '#f5f3ff', border: '1px solid #ddd6fe', borderRadius: 6, fontSize: 12, color: '#7c3aed', display: 'flex', alignItems: 'center', gap: 6 }}>
                     <CheckCircle size={14} /> Auto-paid from warehouse stock — no payment action needed
                   </div>
-                )}
-                {billHasFile(selectedBill) && (
-                  <button
-                    className="procurement-bills-received-btn-secondary"
-                    onClick={() => handleDownloadFile(selectedBill.id, selectedBill.billFileName)}
-                  >
-                    <Download size={18} style={{ marginRight: '8px' }} />
-                    Download Bill
-                  </button>
                 )}
               </div>
             </div>
@@ -3105,7 +3146,7 @@ const BillsManagementPage = () => {
                   onClick={() => {
                     const a = document.createElement('a');
                     a.href = fileViewUrl;
-                    a.download = selectedBill?.billFileName || 'bill-document';
+                    a.download = fileViewName || 'bill-document';
                     document.body.appendChild(a);
                     a.click();
                     document.body.removeChild(a);

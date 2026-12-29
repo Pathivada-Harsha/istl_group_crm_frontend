@@ -18,7 +18,8 @@
 //  the server records the import in the tender's history.
 //
 //  Tab order: Basic Info → Eligibility → Documents → Rate Analysis & Bid →
-//  Workflow → Submission → Result.
+//  Workflow → Submission → Result → Performance Security (Won only; its rows
+//  save on their own, outside the working copy).
 // ─────────────────────────────────────────────────────────────────────────────
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -34,6 +35,7 @@ import TenderWorkflowTab from './TenderWorkflowTab';
 import TenderSubmissionTab from './TenderSubmissionTab';
 import TenderEmdTab from './TenderEmdTab';
 import TenderResultTab from './TenderResultTab';
+import TenderPerformanceSecurityTab from './TenderPerformanceSecurityTab';
 import TenderImportReviewModal from './TenderImportReviewModal';
 import TenderExcelImportDialog from './TenderExcelImportDialog';
 
@@ -46,6 +48,7 @@ const TABS = [
   { k: 'emd', l: 'EMD' },
   { k: 'submission', l: 'Submission' },
   { k: 'result', l: 'Result' },
+  { k: 'pbg', l: 'Performance Security' },
 ];
 
 // Eligibility gate: Basic Info + Eligibility are always open (you can't qualify
@@ -96,11 +99,11 @@ function patchFromReview(selection, current) {
 }
 
 export default function TenderDetail({
-  initial, isNew, initialExcelFile = null, canCreate = true, canEdit = true, onCreate, onUpdate, onBack,
+  initial, isNew, initialExcelFile = null, initialTab = null, canCreate = true, canEdit = true, onCreate, onUpdate, onBack,
 }) {
   const [tender, setTender] = useState(initial);
   const [isNewState, setIsNewState] = useState(isNew);
-  const [activeTab, setActiveTab] = useState('basic');   // useState only — no browser storage
+  const [activeTab, setActiveTab] = useState(initialTab || 'basic');   // useState only — no browser storage
   const [saving, setSaving] = useState(false);
   const [flash, setFlash] = useState('');                // '' | 'saved' | 'error'
   const [errMsg, setErrMsg] = useState('');
@@ -464,6 +467,7 @@ export default function TenderDetail({
         {activeTab === 'emd' && <TenderEmdTab {...tabProps} />}
         {activeTab === 'submission' && <TenderSubmissionTab {...tabProps} />}
         {activeTab === 'result' && <TenderResultTab {...tabProps} />}
+        {activeTab === 'pbg' && <TenderPerformanceSecurityTab tender={tender} canEdit={canEdit} />}
       </div>
 
       {/* Source-PDF viewer modal (mirrors OrderBook's attached-PO viewer) */}

@@ -28,6 +28,8 @@ import UnitSelectCell from "../Dropdowns/UnitSelectCell.js";
 import ItemNameAutocomplete from "../OrderBook/ItemNameAutocomplete.js";
 import { downloadStyledTemplate, readSheetRows, cell } from "../Leads/bomExcel.js";
 import { SUGGESTION_WARNING_LABELS } from "../../constants/scopeActivities.js";
+import { suggestionMeta, suggestionSource, suggestionSourceText } from "../Leads/LeadBomTab.js";
+import { usePurchaseHints, RateHintNote, HintPanelRow } from "../Leads/purchaseHints.js";
 import "../Leads/LeadBomTab.css";
 
 const BOM_TEMPLATE_COLUMNS = [
@@ -121,6 +123,8 @@ const blankLine = (scopeItemId = "") => ({
   bomItemId: null, variantId: null, variants: [],
   basis: null, basisValue: null, stepValue: null, siteVisitField: null,
   driverAttr: null, autoQty: true,
+  // Which standard BOM (by capacity) and version this line was copied from.
+  standardBomId: null, standardBomVersion: null,
   _flags: [], _review: false,
 });
 
@@ -136,6 +140,9 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
   const [sourceNote, setSourceNote] = useState(null);
   const [capacityKw, setCapacityKw] = useState(null);
   const [canSeeRates, setCanSeeRates] = useState(true); // gated by backend access level
+  // What "Suggest BOM" would use for this project — a standard BOM for its exact
+  // capacity, else the formula template — read only to word the empty state.
+  const [suggestInfo, setSuggestInfo] = useState(null);
 
   const { confirmModal, showConfirmation } = useConfirmationModal();
   const fileInputRef = useRef(null);
@@ -172,6 +179,8 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
           siteVisitField: l.siteVisitField ?? null,
           driverAttr: l.driverAttr ?? null,
           autoQty: l.autoQty !== false,
+          standardBomId: l.standardBomId ?? null,
+          standardBomVersion: l.standardBomVersion ?? null,
         }));
         setLines(mapped); // no recompute on load — saved quantities stay as-saved
       }
@@ -200,6 +209,24 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
   const updLine = (key, field, val) =>
     setLines(prev => prev.map(l => (l._key === key ? { ...l, [field]: val } : l)));
   const removeLine = (key) => setLines(prev => prev.filter(l => l._key !== key));
+
+  // ── Last procured cost (purchaseHints.js) — same hint as the lead BOM tab ──
+  // Never fetched for a role that cannot see rates; the server returns nothing to
+  // such a role anyway.
+  const { hintFor, staleDays, openHint, setOpenHint } = usePurchaseHints(
+    lines, `/projects/${encodeURIComponent(projectUniqueId)}/bom/purchase-hints`, !loading && canSeeRates);
+  const applyHint = (key, hint) => updLine(key, "unitRate", String(hint.unitRate));
+
+  // Only asked while the BOM is empty — that is the only place it is shown.
+  const isEmpty = !loading && lines.length === 0;
+  useEffect(() => {
+    if (!isEmpty) return;
+    let alive = true;
+    projectsApi.templateInfo(projectUniqueId)
+      .then(res => { if (alive && res?.success) setSuggestInfo(res.data || null); })
+      .catch(() => { /* the prompt still works, just without naming the source */ });
+    return () => { alive = false; };
+  }, [isEmpty, projectUniqueId]);
   const addLineTo = (scopeItemId) => setLines(prev => [...prev, blankLine(scopeItemId)]);
 
   const pickVariant = (key, variantId) => setLines(prev => recompute(prev.map(l => {
@@ -287,7 +314,7 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
     return res.data || {};
   };
 
-  const toLine = (b, scopeItemId) => ({
+  const toLine = (b, scopeItemId, meta) => ({
     ...blankLine(scopeItemId),
     category: b.category || "",
     itemName: b.itemName || "",
@@ -305,6 +332,8 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
     siteVisitField: b.siteVisitField ?? null,
     driverAttr: b.driverAttr ?? null,
     autoQty: true,
+    standardBomId: meta?.standardBomId ?? null,
+    standardBomVersion: meta?.standardBomVersion ?? null,
     _flags: Array.isArray(b.flags) ? b.flags : [],
     _review: !!b.review,
   });
@@ -331,10 +360,13 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
       }
       const kw = d.capacityKw ?? null;
       setCapacityKw(kw);
-      setLines(recompute(suggested.map(b => toLine(b, scopeIdByActivity(b.scopeActivity))), kw));
+      const meta = suggestionMeta(d);
+      setLines(recompute(suggested.map(b => toLine(b, scopeIdByActivity(b.scopeActivity), meta)), kw));
       setWarnings(d.warnings || []);
-      setSourceNote({ source: d.source });
-      showSuccess?.("Suggested from the standard template. Review and save.");
+      setSourceNote(suggestionSource(d));
+      showSuccess?.(d.source === "STANDARD"
+        ? `Copied the standard BOM for ${d.standardCapacityKw} kW (v${d.standardBomVersion}). Review and save.`
+        : "Suggested from the standard template. Review and save.");
     } catch (e) {
       fail("Failed to suggest BOM", e);
     } finally { setSuggesting(false); }
@@ -362,10 +394,12 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
       if (!mine.length) { showError?.(`No suggested materials for "${title}".`); return; }
       const kw = d.capacityKw ?? capacityKw;
       if (d.capacityKw != null) setCapacityKw(d.capacityKw);
+      const meta = suggestionMeta(d);
+      setSourceNote(suggestionSource(d));
       const keySet = new Set(secLines.map(l => l._key));
       setLines(prev => recompute([
         ...prev.filter(l => !keySet.has(l._key)),
-        ...mine.map(b => toLine(b, scopeItem.id)),
+        ...mine.map(b => toLine(b, scopeItem.id, meta)),
       ], kw));
       const codes = new Set(mine.flatMap(m => m.flags || []));
       const secWarn = (d.warnings || []).filter(w => codes.has(w.code));
@@ -409,6 +443,8 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
           siteVisitField: l.siteVisitField || null,
           driverAttr: l.driverAttr === "" || l.driverAttr == null ? null : Number(l.driverAttr),
           autoQty: l.autoQty !== false,
+          standardBomId: l.standardBomId ?? null,
+          standardBomVersion: l.standardBomVersion ?? null,
         })),
       });
       if (res?.success) {
@@ -454,15 +490,17 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
       <div className="lbm-card">
         <div className="lbm-card-head">
           <h4 className="lbm-card-title">Bill of Materials</h4>
-          {canEdit && !noScope && (
+          {canEdit && (
             <div className="lbm-head-actions">
               <button className="lbm-btn-ghost" onClick={suggestBom} disabled={suggesting}
                 title="Suggest a BOM from this project's sub-group template">
                 <Wand2 size={13} /> {suggesting ? "Suggesting…" : "Suggest BOM"}
               </button>
-              <button className="lbm-btn-ghost" onClick={generateFromScope} title="One blank line per scope activity">
-                <Plus size={13} /> Generate from scope
-              </button>
+              {!noScope && (
+                <button className="lbm-btn-ghost" onClick={generateFromScope} title="One blank line per scope activity">
+                  <Plus size={13} /> Generate from scope
+                </button>
+              )}
               <button className="lbm-btn-ghost" onClick={downloadTemplate}
                 title="Download a blank Excel template to fill in, then import it under a scope">
                 <Download size={13} /> Template
@@ -472,14 +510,23 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
           )}
         </div>
 
-        {/* Gate the tab on scope existing — point at the Scope tab, not an empty grid. */}
-        {noScope ? (
-          <div className="lbm-empty">
-            No technical scope yet. Go to the <b>Scope / SOW</b> tab and click <b>Suggest plan</b> (or add rows) to
-            define the scope lines first — then materials are organised under each one here.
-          </div>
-        ) : (
-          <>
+        {/* No scope is not a dead end: materials can still be entered by hand, and
+            sit under "General / Unassigned" until scope lines exist to move them to.
+            (It used to block the whole tab, which also hid the lines of a project
+            whose scope was later removed.) */}
+        <>
+            {noScope && (
+              <div className="lbm-notice lbm-notice--muted">
+                <div className="lbm-notice-body">
+                  <b>No technical scope yet.</b>
+                  <span>
+                    You can add materials by hand below — they go under <b>General / Unassigned</b>. To organise
+                    them by activity, define the scope on the <b>Scope / SOW</b> tab (click <b>Suggest plan</b> or
+                    add rows); each material can then be moved to its scope line.
+                  </span>
+                </div>
+              </div>
+            )}
             <div className="lbm-stat-row">
               <div className="lbm-stat"><label>Line Items</label><span>{lines.length}</span></div>
               {canSeeRates && (
@@ -494,8 +541,8 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
               </div>
             </div>
 
-            {sourceNote && sourceNote.source && sourceNote.source !== "NONE" && (
-              <div className="lbm-source-note">Suggested from the standard template — review quantities before saving.</div>
+            {suggestionSourceText(sourceNote) && (
+              <div className="lbm-source-note">{suggestionSourceText(sourceNote)}</div>
             )}
             {bannerWarnings.length > 0 && (
               <div className="lbm-warn">
@@ -503,9 +550,40 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
               </div>
             )}
 
+            {/* Nothing planned yet: offer the suggestion, and say up front which BOM it
+                will use — a standard BOM kept for exactly this capacity wins over the
+                formula template, the same order the server applies. */}
+            {isEmpty && (
+              <div className="lbm-notice lbm-notice--muted">
+                <Wand2 size={15} className="lbm-notice-icon" />
+                <div className="lbm-notice-body">
+                  <b>No planned BOM yet.</b>
+                  <span>
+                    {suggestInfo?.standardBomId
+                      ? `A standard BOM exists for ${suggestInfo.standardCapacityKw} kW (v${suggestInfo.standardBomVersion}) — Suggest BOM copies its fixed quantities and rates.`
+                      : suggestInfo?.hasTemplate
+                        ? (suggestInfo.capacityKw != null
+                          ? `No standard BOM for ${Number(suggestInfo.capacityKw)} kW — Suggest BOM sizes the "${suggestInfo.templateName || suggestInfo.projectType}" template for this capacity.`
+                          : "Suggest BOM uses this sub-group's template. Set the system capacity on the Scope tab so quantities can be sized.")
+                        : suggestInfo
+                          ? "There is no template for this project's sub-group yet — add materials by hand, or set one up in Master Data → Lead Scope / BOM Templates."
+                          : "Suggest a starting BOM from this project's sub-group, or add materials by hand."}
+                  </span>
+                  {canEdit && (suggestInfo == null || suggestInfo.hasTemplate) && (
+                    <div className="lbm-notice-actions">
+                      <button className="lbm-btn-primary" onClick={suggestBom} disabled={suggesting}>
+                        <Wand2 size={13} /> {suggesting ? "Suggesting…" : "Suggest BOM"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {sections.map(section => {
               const secLines = linesFor(section);
-              if (section.key === GENERAL && secLines.length === 0) return null;
+              // General is the only section without scope, so it always shows then.
+              if (section.key === GENERAL && secLines.length === 0 && !noScope) return null;
               const secTotal = secLines.reduce((s, l) => s + lineAmount(l), 0);
               return (
                 <div key={section.key} className="lbm-section">
@@ -549,8 +627,12 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
                           </tr>
                         </thead>
                         <tbody>
-                          {secLines.map((l, i) => (
-                            <tr key={l._key} className={l._review ? "lbm-row-review" : undefined}>
+                          {secLines.map((l, i) => {
+                            const hint = canSeeRates ? hintFor(l) : null;
+                            const hintOpen = openHint === l._key;
+                            return (
+                            <React.Fragment key={l._key}>
+                            <tr className={l._review ? "lbm-row-review" : undefined}>
                               <td className="lbm-c-num">
                                 {i + 1}
                                 {l._review && <span className="lbm-review-dot" title={(l._flags || []).map(f => SUGGESTION_WARNING_LABELS[f] || f).join("\n")}>●</span>}
@@ -620,6 +702,9 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
                                 <td className="lbm-c-rate">
                                   <input className="lbm-inp" type="number" min="0" step="any" value={l.unitRate}
                                     disabled={!canEdit} onChange={e => updLine(l._key, "unitRate", e.target.value)} />
+                                  <RateHintNote hint={hint} line={l} canEdit={canEdit} open={hintOpen}
+                                    onToggle={() => setOpenHint(hintOpen ? null : l._key)}
+                                    onApply={() => applyHint(l._key, hint)} />
                                 </td>
                               )}
                               {canSeeRates && <td className="lbm-c-amt lbm-amt">₹{fmtINR(lineAmount(l))}</td>}
@@ -644,7 +729,13 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
                                 </td>
                               )}
                             </tr>
-                          ))}
+                            {hintOpen && (
+                              <HintPanelRow hint={hint} staleDays={staleDays}
+                                colSpan={7 + (canSeeRates ? 2 : 0) + (canEdit ? 2 : 0)} />
+                            )}
+                            </React.Fragment>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -672,8 +763,7 @@ export default function ProjectPlannedBomTab({ projectUniqueId, project, current
               Materials are organised under each scope line. Set the real System Capacity on the Scope / SOW tab to
               auto-size quantities.
             </p>
-          </>
-        )}
+        </>
       </div>
     </div>
   );

@@ -9,7 +9,7 @@ import {
 import '../pages-css/PurchaseOrders.css';
 import GroupProjectFilter from "./../components/Dropdowns/GroupProjectFilter.js";
 import FilterSelect from "./../components/Dropdowns/FilterSelect.js";
-import { COMMON_UNITS } from "./../components/Dropdowns/Unittypedropdown.js";
+import { COMMON_UNITS, isCustomUnit } from "./../components/Dropdowns/Unittypedropdown.js";
 import useGroupProjectFilters from "./../components/Dropdowns/useGroupProjectFilters.js";
 import { useAuth } from "../hooks/useAuth.js";
 import useToast from '../hooks/useToast';
@@ -557,10 +557,10 @@ const PurchaseOrders = () => {
     groupName: '', subGroupName: '', projectId: '',
     orderDate: new Date().toISOString().split('T')[0], expectedDelivery: '',
     paymentTerms: '', shippingAddress: '', notes: '', poRefId: '', items: [], status: 'Draft',
-    documentType: 'PURCHASE_ORDER'
+    documentType: 'PURCHASE_ORDER', scopeOfWork: ''
   });
   const [showManualItemForm, setShowManualItemForm] = useState(false);
-  const [newItem, setNewItem] = useState({ itemName: '', itemDescription: '', hsnCode: '', unit: 'Nos', quantity: '', unitPrice: '', gst: 18 });
+  const [newItem, setNewItem] = useState({ itemName: '', itemDescription: '', hsnCode: '', unit: 'Nos', customUnit: false, quantity: '', unitPrice: '', gst: 18 });
   const [focusedPriceIndex, setFocusedPriceIndex] = useState(null);
 
   // ── Edit-mode project change state ──
@@ -917,6 +917,7 @@ const PurchaseOrders = () => {
         const remainingQty = Math.max(0, totalQty - allocatedQty);
         return {
           id: `orderbook-${index}`,
+          source: 'ORDER_BOOK',
           orderBookItemId: item.id,
           itemName: item.itemName,
           itemDescription: item.specification || item.description || '',
@@ -952,6 +953,7 @@ const PurchaseOrders = () => {
     const remainingQty = Math.max(0, totalQty - allocatedQty);
     return {
       id: `orderbook-${index}`,
+      source: 'ORDER_BOOK',
       orderBookItemId: item.id,           // link back to order_book_items.id
       itemName: item.itemName,
       itemDescription: item.specification || item.description || '',
@@ -997,6 +999,7 @@ const PurchaseOrders = () => {
         const remaining = remByName[item.itemName] != null ? remByName[item.itemName] : Number(item.quantity);
         return {
           id: `quotation-${item.id}`, quotationItemId: item.id,
+          source: 'QUOTATION',
           itemName: item.itemName, itemDescription: item.description || '',
           unit: item.unit || 'Nos',
           quotedQuantity: Number(item.quantity), remainingQty: remaining, quantity: remaining,
@@ -1070,6 +1073,7 @@ const PurchaseOrders = () => {
         .filter(r => !existing.has(String(r.bomLineId)))
         .map((r, idx) => ({
           id: `bom-${r.bomLineId}-${idx}`,
+          source: 'BOM',
           bomLineId: r.bomLineId,
           bomItemId: r.bomItemId,
           variantId: r.variantId,
@@ -1097,14 +1101,14 @@ const PurchaseOrders = () => {
     if (newItem.quantity <= 0) { showWarning('Quantity must be > 0'); return; }
     if (newItem.unitPrice <= 0) { showWarning('Unit price must be > 0'); return; }
     const item = {
-      id: `manual-${Date.now()}`, itemName: newItem.itemName,
+      id: `manual-${Date.now()}`, source: 'MANUAL', itemName: newItem.itemName,
       itemDescription: newItem.itemDescription, hsnCode: newItem.hsnCode, unit: newItem.unit || 'Nos', quantity: newItem.quantity,
       unitPrice: newItem.unitPrice, gst: newItem.gst,
       lineTotal: poLineTotal(newItem.quantity, newItem.unitPrice, newItem.gst), selected: true, isManual: true
     };
     setCreatePOFormData(prev => ({ ...prev, items: [...prev.items, item] }));
     setItemsStepUnlocked(true);
-    setNewItem({ itemName: '', itemDescription: '', hsnCode: '', unit: 'Nos', quantity: '', unitPrice: '', gst: 18 });
+    setNewItem({ itemName: '', itemDescription: '', hsnCode: '', unit: 'Nos', customUnit: false, quantity: '', unitPrice: '', gst: 18 });
     setShowManualItemForm(false);
     showSuccess('Manual item added');
   };
@@ -1139,10 +1143,21 @@ const PurchaseOrders = () => {
     } else { item.lineTotal = 0; }
     setCreatePOFormData(prev => ({ ...prev, items: newItems }));
   };
-  const handleUpdatePOItemUnit = (index, unit) => {
-    const newItems = [...createPOFormData.items];
-    newItems[index] = { ...newItems[index], unit };
-    setCreatePOFormData(prev => ({ ...prev, items: newItems }));
+  // customUnit: true while the row is in "✏️ Custom" mode, so the text input shows
+  // even before anything is typed (an empty unit alone can't signal that).
+  const handleUpdatePOItemUnit = (index, unit, customUnit) => {
+    setCreatePOFormData(prev => ({
+      ...prev,
+      items: prev.items.map((it, i) => i === index
+        ? { ...it, unit, ...(customUnit !== undefined ? { customUnit } : {}) }
+        : it),
+    }));
+  };
+  const handleUpdatePOItemDescription = (index, itemDescription) => {
+    setCreatePOFormData(prev => ({
+      ...prev,
+      items: prev.items.map((it, i) => i === index ? { ...it, itemDescription } : it),
+    }));
   };
   const handleUpdatePOItemGST = (index, gst) => {
     const newItems = [...createPOFormData.items];
@@ -1292,6 +1307,8 @@ const PurchaseOrders = () => {
         const lineTotal = poLineTotal(qty, price, gst);
         return {
           id: item.id || `item-${i}`, itemName: item.itemName, itemDescription: item.description || '',
+          // Stored source; rows saved before sources existed: a BOM link means it came from the BOM.
+          source: item.itemSource || (item.bomLineId ? 'BOM' : (poData.quotationId ? 'QUOTATION' : 'MANUAL')),
           hsnCode: item.hsnCode || '', unit: item.unit || 'Nos',
           quantity: qty, unitPrice: price || '', gst,
           lineTotal, selected: true,
@@ -1313,7 +1330,7 @@ const PurchaseOrders = () => {
         expectedDelivery: poData.expectedDelivery ? String(poData.expectedDelivery).slice(0, 10) : '',
         paymentTerms: poData.paymentTerms || '', shippingAddress: poData.deliveryAddress || '',
         notes: poData.notes || '', poRefId: poData.poRefId || '', status: poData.status || 'Draft',
-        documentType: poData.documentType || 'PURCHASE_ORDER', items
+        documentType: poData.documentType || 'PURCHASE_ORDER', scopeOfWork: poData.scopeOfWork || '', items
       });
       // Reflect where this PO's items came from so the selector isn't blank on edit.
       setItemSource(poData.quotationId ? 'quotation' : (items.some(i => i.bomLineId) ? 'bom' : 'orderbook'));
@@ -1382,7 +1399,7 @@ const PurchaseOrders = () => {
     const seedSubGroup = subGroupName || '';
     const seedProject  = projectId   || '';
     setModalGroupName(seedGroup); setModalSubGroupName(seedSubGroup); setModalProjectId(seedProject);
-    setCreatePOFormData({ quotationId: '', quotation: null, vendorId: null, vendorName: '', vendorContact: '', groupName: seedGroup, subGroupName: seedSubGroup, projectId: seedProject, orderDate: new Date().toISOString().split('T')[0], expectedDelivery: '', paymentTerms: '', shippingAddress: '', notes: '', poRefId: '', items: [], status: 'Draft', documentType: 'PURCHASE_ORDER' });
+    setCreatePOFormData({ quotationId: '', quotation: null, vendorId: null, vendorName: '', vendorContact: '', groupName: seedGroup, subGroupName: seedSubGroup, projectId: seedProject, orderDate: new Date().toISOString().split('T')[0], expectedDelivery: '', paymentTerms: '', shippingAddress: '', notes: '', poRefId: '', items: [], status: 'Draft', documentType: 'PURCHASE_ORDER', scopeOfWork: '' });
     setOrderBooks([]); setSelectedOrderBookId(''); setOrderBookItems([]);
     setShowNewVendorForm(false); setShowManualItemForm(false); setQuotations([]);
     setCustomVendorCategory(''); setCustomVendorType('');
@@ -1414,7 +1431,7 @@ const PurchaseOrders = () => {
     setModalGroups([]); setModalSubGroups([]); setModalProjects([]);
     setQuotations([]); setOrderBookItems([]); setShowNewVendorForm(false); setShowManualItemForm(false);
     setCustomVendorCategory(''); setCustomVendorType('');
-    setCreatePOFormData({ quotationId: '', quotation: null, vendorId: null, vendorName: '', vendorContact: '', groupName: '', subGroupName: '', projectId: '', orderDate: new Date().toISOString().split('T')[0], expectedDelivery: '', paymentTerms: '', shippingAddress: '', notes: '', items: [], status: 'Draft', documentType: 'PURCHASE_ORDER' });
+    setCreatePOFormData({ quotationId: '', quotation: null, vendorId: null, vendorName: '', vendorContact: '', groupName: '', subGroupName: '', projectId: '', orderDate: new Date().toISOString().split('T')[0], expectedDelivery: '', paymentTerms: '', shippingAddress: '', notes: '', items: [], status: 'Draft', documentType: 'PURCHASE_ORDER', scopeOfWork: '' });
     setOrderBooks([]); setSelectedOrderBookId(''); setOrderBookItems([]);
     setItemsStepUnlocked(false);
     setPoFileUpload(null);
@@ -1519,12 +1536,14 @@ const PurchaseOrders = () => {
       // without the link every line would fall back to name matching, turning a
       // renamed item into a hard block on a PO that used to save.
       const poItems = selectedItems.map(({ itemName, itemDescription, hsnCode, unit, quantity, unitPrice, gst,
-                                           bomLineId, bomItemId, variantId, make }) => ({
+                                           bomLineId, bomItemId, variantId, make, source }) => ({
         itemName, itemDescription, hsnCode: hsnCode || null, unit: unit || 'Nos',
         quantity: parseFloat(quantity), unitPrice: parseFloat(unitPrice) || 0,
         gst: parseFloat(gst), discount: 0,
         bomLineId: bomLineId || null, bomItemId: bomItemId || null,
-        variantId: variantId || null, make: make || null
+        variantId: variantId || null, make: make || null,
+        // MANUAL / ORDER_BOOK lines are never blocked by the project BOM.
+        source: source || null
       }));
 
       // ── Pre-save BOM check ────────────────────────────────────────────────
@@ -1629,7 +1648,8 @@ const PurchaseOrders = () => {
         orderDate: createPOFormData.orderDate, expectedDelivery: createPOFormData.expectedDelivery,
         paymentTerms: createPOFormData.paymentTerms, shippingAddress: createPOFormData.shippingAddress,
         notes: createPOFormData.notes, poRefId: createPOFormData.poRefId || null, items: poItems, status: createPOFormData.status || 'Draft', paymentStatus: 'Pending',
-        documentType: createPOFormData.documentType || 'PURCHASE_ORDER'
+        documentType: createPOFormData.documentType || 'PURCHASE_ORDER',
+        scopeOfWork: createPOFormData.documentType === 'WORK_ORDER' ? (createPOFormData.scopeOfWork || '').trim() || null : null
       };
       let response;
       if (isEditMode && editingPOId) {
@@ -3021,6 +3041,12 @@ const PurchaseOrders = () => {
                       <textarea rows={3} value={createPOFormData.paymentTerms} onChange={(e) => setCreatePOFormData(prev => ({ ...prev, paymentTerms: e.target.value }))} placeholder="e.g., Net 30, Advance Payment, 50% advance + 50% on delivery..." style={{ width: '100%', padding: '10px', fontSize: '14px', resize: 'vertical' }} />
                     </div>
                   </div>
+                  {createPOFormData.documentType === 'WORK_ORDER' && (
+                    <div className="po-form-group">
+                      <label>Scope of Work <span style={{ fontSize: 11, color: __stc('#94a3b8'), fontWeight: 400 }}>(optional — printed on the Work Order PDF)</span></label>
+                      <textarea rows={5} value={createPOFormData.scopeOfWork || ''} onChange={(e) => setCreatePOFormData(prev => ({ ...prev, scopeOfWork: e.target.value }))} placeholder={'One point per line, e.g.\nSupply, installation & commissioning of …\nTesting and handover'} style={{ width: '100%', padding: '10px', fontSize: '14px', resize: 'vertical', fontFamily: 'inherit' }} />
+                    </div>
+                  )}
                   <div className="po-form-group">
                     <label>Notes / Special Instructions</label>
                     <textarea rows={3} value={createPOFormData.notes} onChange={(e) => setCreatePOFormData(prev => ({ ...prev, notes: e.target.value }))} placeholder="Additional notes, special requirements, etc." style={{ width: '100%', padding: '10px', fontSize: '14px', resize: 'vertical' }} />
@@ -3081,14 +3107,16 @@ const PurchaseOrders = () => {
                         <div><label style={{ fontSize: '13px', fontWeight: '500', marginBottom: '4px', display: 'block' }}>Unit</label>
                           <div className="po-unit-select-wrap po-manual-unit-wrap" style={{ display: 'block' }}>
                             <FilterSelect
-                              value={newItem.unit === '' || newItem.unit == null || COMMON_UNITS.includes(newItem.unit) ? (newItem.unit || 'Nos') : 'Custom'}
+                              value={isCustomUnit(newItem) ? 'Custom' : (newItem.unit || 'Nos')}
                               options={[...COMMON_UNITS.map(u => ({ value: u, label: u })), { value: 'Custom', label: '✏️ Custom' }]}
                               placeholder="Unit"
-                              onChange={(val) => setNewItem(prev => ({ ...prev, unit: val === 'Custom' ? '' : (val || 'Nos') }))}
+                              onChange={(val) => setNewItem(prev => val === 'Custom'
+                                ? { ...prev, unit: '', customUnit: true }
+                                : { ...prev, unit: val || 'Nos', customUnit: false })}
                             />
                           </div>
-                          {(newItem.unit !== '' && newItem.unit != null && !COMMON_UNITS.includes(newItem.unit)) && (
-                            <input type="text" placeholder="Enter custom unit" value={newItem.unit} onChange={(e) => setNewItem(prev => ({ ...prev, unit: e.target.value }))} style={{ marginTop: 4, width: '100%', padding: '8px', fontSize: '13px' }} />
+                          {isCustomUnit(newItem) && (
+                            <input type="text" autoFocus placeholder="Enter custom unit" value={newItem.unit || ''} onChange={(e) => setNewItem(prev => ({ ...prev, unit: e.target.value }))} style={{ marginTop: 4, width: '100%', padding: '8px', fontSize: '13px' }} />
                           )}
                         </div>
                         <div><label style={{ fontSize: '13px', fontWeight: '500', marginBottom: '4px', display: 'block' }}>Unit Price (₹) *</label><input type="text" inputMode="decimal" value={formatIndianInput(newItem.unitPrice)} onChange={(e) => { const raw = e.target.value.replace(/,/g, ''); if (/^\d*\.?\d{0,3}$/.test(raw)) setNewItem(prev => ({ ...prev, unitPrice: raw === '' ? '' : raw })); }} placeholder="0.00" style={{ width: '100%', padding: '8px', fontSize: '14px' }} /></div>
@@ -3162,11 +3190,21 @@ const PurchaseOrders = () => {
                                     </div>
                                   )}
                                 </td>
-                                <td className="po-td po-td-clip" style={{ fontSize: '13px', color: __stc('#64748b') }}>{item.itemDescription || '—'}</td>
+                                <td className="po-td">
+                                  <textarea
+                                    rows={2}
+                                    value={item.itemDescription || ''}
+                                    onChange={(e) => handleUpdatePOItemDescription(index, e.target.value)}
+                                    disabled={!item.selected}
+                                    placeholder="Description"
+                                    title={item.itemDescription || ''}
+                                    style={{ width: '100%', padding: '4px 6px', border: `1px solid ${__sbg('#e2e8f0')}`, borderRadius: '4px', fontSize: '12px', fontFamily: 'inherit', boxSizing: 'border-box', resize: 'vertical', minHeight: 34, color: __stc('#334155'), background: item.selected ? __sbg('white') : __sbg('#f1f5f9') }}
+                                  />
+                                </td>
                                 <td className="po-td" style={{ textAlign: 'center' }}>
                                   <div className="po-unit-select-wrap">
                                     <FilterSelect
-                                      value={item.unit === '' || item.unit == null || COMMON_UNITS.includes(item.unit) ? (item.unit || '') : 'Custom'}
+                                      value={isCustomUnit(item) ? 'Custom' : (item.unit || '')}
                                       options={[
                                         ...COMMON_UNITS.map(u => ({ value: u, label: u })),
                                         { value: 'Custom', label: '✏️ Custom' },
@@ -3174,16 +3212,17 @@ const PurchaseOrders = () => {
                                       placeholder="Unit"
                                       disabled={!item.selected}
                                       onChange={(val) => {
-                                        if (val === 'Custom') handleUpdatePOItemUnit(index, '');
-                                        else handleUpdatePOItemUnit(index, val || '');
+                                        if (val === 'Custom') handleUpdatePOItemUnit(index, '', true);
+                                        else handleUpdatePOItemUnit(index, val || '', false);
                                       }}
                                     />
                                   </div>
-                                  {(item.unit !== '' && item.unit != null && !COMMON_UNITS.includes(item.unit)) && (
+                                  {isCustomUnit(item) && (
                                     <input
                                       type="text"
+                                      autoFocus={!!item.customUnit && !item.unit}
                                       placeholder="Enter custom unit"
-                                      value={item.unit}
+                                      value={item.unit || ''}
                                       onChange={(e) => handleUpdatePOItemUnit(index, e.target.value)}
                                       disabled={!item.selected}
                                       style={{ marginTop: 3, fontSize: 11, width: '100%', padding: '4px 6px', textAlign: 'center', border: `1px solid ${__sbg('#e2e8f0')}`, borderRadius: '4px', boxSizing: 'border-box' }}

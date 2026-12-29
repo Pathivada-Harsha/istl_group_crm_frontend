@@ -120,6 +120,21 @@ const tenderApi = {
     return URL.createObjectURL(await res.blob());
   },
 
+  // ── Performance Security / PBG (won tenders; several per tender) ──
+  listSecurities: async (tenderId) => (await req(`/tender/${tenderId}/securities`)).data || [],
+  createSecurity: async (tenderId, s) => (await req(`/tender/${tenderId}/securities`, { method: 'POST', body: s })).data,
+  updateSecurity: async (id, s) => (await req(`/tender/securities/${id}`, { method: 'PUT', body: s })).data,
+  removeSecurity: async (id) => req(`/tender/securities/${id}`, { method: 'DELETE' }),
+  uploadSecurityFile: async (id, file) => postFile(`/tender/securities/${id}/file`, file, 'Upload failed'),
+  // The scan as a blob URL for the in-page viewer; the caller revokes it.
+  securityFileBlobUrl: async (id) => {
+    const res = await fetch(`${API_BASE_URL}/tender/securities/${id}/file`, {
+      method: 'GET', credentials: 'include', headers: authHeadersRaw(),
+    });
+    if (!res.ok) throw new Error(`Could not load the file (HTTP ${res.status})`);
+    return URL.createObjectURL(await res.blob());
+  },
+
   // ── Excel template round trip ──
   // Every call carries the app's own dropdown vocabularies (tenderExcelOptions),
   // so the template and the import never hold a copy that could drift.

@@ -12,6 +12,7 @@
 //  server; tenders load in full, so the identical controls are driven CLIENT-side.
 // ─────────────────────────────────────────────────────────────────────────────
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import '../pages-css/Leads-Enquire.css';   // reuse list/table/badge/card/pagination shell
 import '../pages-css/Tenders.css';          // tender-only widgets
 import FilterSelect from '../components/Dropdowns/FilterSelect';
@@ -325,10 +326,25 @@ export default function Tenders() {
     }
   };
 
-  const openTender = (t) => { detailInitialRef.current = t; excelFileRef.current = null; setDetailIsNew(false); setDetailKey((k) => k + 1); setView('detail'); };
+  const openTender = (t, tab = null) => { detailInitialRef.current = t; excelFileRef.current = null; setDetailTab(tab); setDetailIsNew(false); setDetailKey((k) => k + 1); setView('detail'); };
+
+  // Deep link from a project's Performance Security card: /tenders?open=<id>
+  // opens that tender on its Performance Security tab, once the list is in.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [detailTab, setDetailTab] = useState(null);
+  useEffect(() => {
+    const openId = searchParams.get('open');
+    if (!openId || loading) return;
+    const t = tenders.find((x) => String(x.id) === openId);
+    setSearchParams({}, { replace: true });
+    if (t) openTender(t, 'pbg');
+    else setNotice({ kind: 'error', text: 'That tender is not visible to you.' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, loading, tenders]);
   const openNew = (excelFile = null) => {
     detailInitialRef.current = newTender();
     excelFileRef.current = excelFile;
+    setDetailTab(null);
     setDetailIsNew(true); setDetailKey((k) => k + 1); setView('detail');
   };
 
@@ -624,6 +640,7 @@ export default function Tenders() {
         initial={detailInitialRef.current}
         isNew={detailIsNew}
         initialExcelFile={excelFileRef.current}
+        initialTab={detailTab}
         canCreate={canCreate}
         canEdit={canEdit}
         onCreate={createTender}

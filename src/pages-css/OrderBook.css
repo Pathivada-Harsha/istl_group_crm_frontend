@@ -394,6 +394,9 @@
   vertical-align: middle;
 }
 .orderbook-table tbody tr:hover { background: var(--c-f8fafc, #f8fafc); }
+.orderbook-table tbody tr.ob-row-clickable { cursor: pointer; }
+.orderbook-view-muted { margin: 4px 0 0; font-size: 12px; color: var(--ct-64748b, #64748b); }
+.orderbook-no-permission { text-align: center; padding: 40px; font-size: 13px; color: var(--ct-64748b, #64748b); }
 
 /* Table cell specifics */
 .orderbook-id { font-weight: 600; color: var(--ct-3b82f6, #3b82f6); }

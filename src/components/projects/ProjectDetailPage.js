@@ -24,6 +24,7 @@ import LocationPicker from '../LocationPicker.js';
 import projectsApi from '../../services/projectsApi.js';
 import { TechnicalTab, CommercialTab, ProgressTab } from './orderBookTabsPorted.js';
 import ProjectBomTab from './ProjectBomTab.js';
+import ProjectPerformanceSecurityCard from './ProjectPerformanceSecurityCard.js';
 import { techProgressPct, NO_TECH_PROGRESS } from '../../utils/projectProgress.js';
 import '../../pages-css/OrderBookDetail.css';
 import '../../pages-css/Projects.css';
@@ -348,7 +349,12 @@ const ProjectDetailPage = () => {
         )}
         {activeTab === 'scope'      && <ProjectScopeTab      orderBook={obShim} authHeaders={authHeaders} showSuccess={showSuccess} showError={showError} />}
         {activeTab === 'bom'        && <ProjectBomTab        projectUniqueId={project.projectUniqueId || projectUniqueId} project={obShim} currentUser={user} showSuccess={showSuccess} showError={showError} />}
-        {activeTab === 'financials' && <ProjectFinancialsTab orderBook={obShim} authHeaders={authHeaders} showSuccess={showSuccess} showError={showError} />}
+        {activeTab === 'financials' && (
+          <>
+            <ProjectPerformanceSecurityCard projectUniqueId={project.projectUniqueId || projectUniqueId} />
+            <ProjectFinancialsTab orderBook={obShim} authHeaders={authHeaders} showSuccess={showSuccess} showError={showError} />
+          </>
+        )}
         {activeTab === 'progress'   && <ProjectProgressTab   orderBook={obShim} authHeaders={authHeaders} showError={showError} />}
       </div>
     </div>

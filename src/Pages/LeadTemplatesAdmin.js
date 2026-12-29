@@ -4,7 +4,7 @@
 //
 //  Master-detail: a list of templates on the left; the selected template's header,
 //  scope lines and BOM lines (with basis rules) editable on the right. Everything
-//  is add / edit / delete. Reached at /officeuse/lead-admin (OFFICE_USE gated).
+//  is add / edit / delete. Reached at /officeuse/lead-admin (MASTER_DATA gated).
 // ─────────────────────────────────────────────────────────────────────────────
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
@@ -26,6 +26,7 @@ import {
   distributeWeights, resetWeights, setWeightAt, validateWeights, weightSum, fmtWeight,
 } from "../utils/scopeWeights.js";
 import ScopeTreeEditor from "../components/Leads/ScopeTreeEditor.js";
+import StandardBomEditor from "../components/Leads/StandardBomEditor.js";
 import {
   blankNode, namedNodes, treeWeightsOk, hydrateTree, treeForSave, validateTree,
   flatten, countDescendants,
@@ -187,7 +188,7 @@ export default function LeadTemplatesAdmin() {
   const [subGroups, setSubGroups] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [detail, setDetail] = useState(null); // {id, projectType, name, description, isActive}
-  const [detailTab, setDetailTab] = useState("scope"); // template | scope | bom
+  const [detailTab, setDetailTab] = useState("scope"); // template | scope | bom | standard
   // One fetch for the whole page; both levels of the scope table pick from it.
   const { options: activityOptions, register: registerActivity } = useActivityNames();
   const [scopeLines, setScopeLines] = useState([]);
@@ -747,9 +748,12 @@ export default function LeadTemplatesAdmin() {
                 <button className={`lta-tab${detailTab === "template" ? " active" : ""}`} onClick={() => setDetailTab("template")}>Template</button>
                 <button className={`lta-tab${detailTab === "scope" ? " active" : ""}`} onClick={() => setDetailTab("scope")}>Scope Lines <span className="lta-tab-count">{scopeLines.length}</span></button>
                 <button className={`lta-tab${detailTab === "bom" ? " active" : ""}`} onClick={() => setDetailTab("bom")}>BOM Lines <span className="lta-tab-count">{bomLines.length}</span></button>
+                <button className={`lta-tab${detailTab === "standard" ? " active" : ""}`} onClick={() => setDetailTab("standard")}>Standard BOMs by capacity</button>
                 <span className="lta-tabs-type">{detail.projectType}{!detail.isActive && <span className="lta-badge-off">inactive</span>}</span>
               </div>
 
+              {/* Only this part scrolls; the tab bar above and the template list stay put. */}
+              <div className="lta-detail-scroll">
               {/* Template tab */}
               {detailTab === "template" && (
                 <div className="lta-tab-body">
@@ -1068,6 +1072,25 @@ export default function LeadTemplatesAdmin() {
                   <div className="lta-card-foot"><button className="lta-btn-primary" onClick={saveBom} disabled={savingBom}><Save size={13} /> {savingBom ? "Saving…" : "Save BOM lines"}</button></div>
                 </div>
               )}
+
+              {/* Standard BOMs by capacity — fixed BOMs used before the formula above */}
+              {detailTab === "standard" && (
+                <div className="lta-tab-body">
+                  <StandardBomEditor
+                    key={detail.id}
+                    templateId={detail.id}
+                    templateScope={scopeLines}
+                    templateBom={bomLines}
+                    canEdit
+                    showError={showError}
+                    showSuccess={showSuccess}
+                    showConfirmation={showConfirmation}
+                    activityNames={activityOptions}
+                    registerActivity={registerActivity}
+                  />
+                </div>
+              )}
+              </div>
             </div>
           )}
         </div>

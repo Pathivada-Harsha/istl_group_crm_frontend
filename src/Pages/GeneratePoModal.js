@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { COMMON_UNITS } from '../components/Dropdowns/Unittypedropdown.js';
+import { COMMON_UNITS, isCustomUnit } from '../components/Dropdowns/Unittypedropdown.js';
 import { computeDocTotals, taxRowsByRate, lineSubtotalPaise, lineTaxPaise, toPaise, fromPaise, roundPaiseToRupee, formatMoney, formatSignedMoney } from '../utils/money';
 
 // ─── Dark theme helpers (mirror PurchaseOrders.js convention) ───────────────
@@ -206,6 +206,9 @@ export default function GeneratePoModal({ open, po, vendor, authHeaders, onClose
           companyGst: saved.companyGst || SESOLA_GST, companyContact: saved.companyContact || SESOLA_CONTACT,
           terms: (saved.terms && saved.terms.length) ? saved.terms.slice() : DEFAULT_TERMS.slice(),
           stampFileName: saved.stampFileName || 'sesola_stamp.png',
+          // Scope text comes from the live PO (like items); the include choice is remembered.
+          scopeOfWork: po.scopeOfWork || saved.scopeOfWork || '',
+          includeScopeOfWork: saved.includeScopeOfWork ?? true,
         });
         return;
       } catch { /* fall through to fresh prefill */ }
@@ -244,6 +247,8 @@ export default function GeneratePoModal({ open, po, vendor, authHeaders, onClose
       companyName: SESOLA_NAME, companyAddress: SESOLA_ADDR, companyGst: SESOLA_GST, companyContact: SESOLA_CONTACT,
       terms: DEFAULT_TERMS.slice(),
       stampFileName: 'sesola_stamp.png',
+      scopeOfWork: po.scopeOfWork || '',
+      includeScopeOfWork: true,
     });
   }, [open, po, vendor]);
 
@@ -312,6 +317,9 @@ export default function GeneratePoModal({ open, po, vendor, authHeaders, onClose
     quantity: it.qty, unitPrice: it.pricePerUnit, taxPercent: it.gstPercent,
   }))).filter(r => r.ratePercent > 0).map(r => ({ pct: r.ratePercent, amount: r.amount }));
 
+  const isWO = po?.documentType === 'WORK_ORDER';
+  const hasScope = !!(form.scopeOfWork || '').trim();
+
   const generate = async () => {
     if (!form.vendorName.trim()) { showError('Vendor name is required'); return; }
     if (!form.items.some(it => (it.description || '').trim())) { showError('At least one line item is required'); return; }
@@ -334,7 +342,10 @@ export default function GeneratePoModal({ open, po, vendor, authHeaders, onClose
         }
       }
       const payload = {
-        docTitle: po?.documentType === 'WORK_ORDER' ? 'WORK ORDER' : 'PURCHASE ORDER',
+        docTitle: isWO ? 'WORK ORDER' : 'PURCHASE ORDER',
+        // Blank or unticked → null, and the PDF leaves the section out.
+        scopeOfWork: (isWO && form.includeScopeOfWork && hasScope) ? form.scopeOfWork.trim() : null,
+        includeScopeOfWork: !!form.includeScopeOfWork,
         poNo: form.poNo, poDate: form.poDate, quoteRef: form.quoteRef, quoteRefDate: form.quoteRefDate,
         vendorName: form.vendorName, vendorAddress: form.vendorAddress, supplierGst: form.supplierGst,
         kindAttention: form.kindAttention, vendorPhone: form.vendorPhone, vendorEmail: form.vendorEmail,
@@ -457,6 +468,31 @@ export default function GeneratePoModal({ open, po, vendor, authHeaders, onClose
             </div>
           </div>
 
+          {/* Scope of Work — Work Orders only; printed above Pricing when ticked */}
+          {isWO && (
+            <div style={card}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <div style={{ fontWeight: 700, color: __stc('#0f172a') }}>Scope of Work</div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: hasScope ? __stc('#334155') : __stc('#94a3b8'), cursor: hasScope ? 'pointer' : 'not-allowed' }}>
+                  <input
+                    type="checkbox"
+                    checked={hasScope && !!form.includeScopeOfWork}
+                    disabled={!hasScope}
+                    onChange={e => set('includeScopeOfWork', e.target.checked)}
+                  />
+                  Include in PDF
+                </label>
+              </div>
+              <textarea
+                style={{ ...TA, minHeight: 100 }}
+                value={form.scopeOfWork}
+                onChange={e => set('scopeOfWork', e.target.value)}
+                placeholder="One point per line. Leave empty to omit this section from the PDF."
+              />
+              {!hasScope && <div style={{ fontSize: 11, color: __stc('#94a3b8'), marginTop: 4 }}>Empty — this section will not appear in the PDF.</div>}
+            </div>
+          )}
+
           {/* Line items */}
           <div style={card}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
@@ -480,18 +516,22 @@ export default function GeneratePoModal({ open, po, vendor, authHeaders, onClose
                     <td style={{ padding: 4 }}>
                       <select
                         style={{ ...I, padding: '5px 7px' }}
-                        value={it.unit === '' || it.unit == null || COMMON_UNITS.includes(it.unit) ? (it.unit || '') : 'Custom'}
-                        onChange={e => setItem(i, 'unit', e.target.value === 'Custom' ? '' : e.target.value)}
+                        value={isCustomUnit(it) ? 'Custom' : (it.unit || '')}
+                        onChange={e => setForm(f => ({ ...f, items: f.items.map((x, idx) => idx !== i ? x
+                          : e.target.value === 'Custom'
+                            ? { ...x, unit: '', customUnit: true }
+                            : { ...x, unit: e.target.value, customUnit: false }) }))}
                       >
                         <option value="">Unit</option>
                         {COMMON_UNITS.map(u => <option key={u} value={u}>{u}</option>)}
                         <option value="Custom">✏️ Custom</option>
                       </select>
-                      {(it.unit !== '' && it.unit != null && !COMMON_UNITS.includes(it.unit)) && (
+                      {isCustomUnit(it) && (
                         <input
                           style={{ ...I, padding: '5px 7px', marginTop: 3 }}
+                          autoFocus={!!it.customUnit && !it.unit}
                           placeholder="Enter unit"
-                          value={it.unit}
+                          value={it.unit || ''}
                           onChange={e => setItem(i, 'unit', e.target.value)}
                         />
                       )}

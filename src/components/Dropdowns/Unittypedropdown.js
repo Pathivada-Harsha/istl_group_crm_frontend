@@ -66,5 +66,17 @@ const UnitTypeDropdown = ({
   );
 };
 
+/**
+ * True when a row's unit should show the "✏️ Custom" text box: either the user
+ * just picked Custom (row.customUnit, set while the unit is still empty) or the
+ * saved unit isn't one of COMMON_UNITS (e.g. reopening a PO with unit "Rmt").
+ */
+const isCustomUnit = (row) => {
+  if (!row) return false;
+  if (row.customUnit) return true;
+  const u = row.unit;
+  return u !== '' && u != null && !COMMON_UNITS.includes(u);
+};
+
 export default UnitTypeDropdown;
-export { COMMON_UNITS };
+export { COMMON_UNITS, isCustomUnit };

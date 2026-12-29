@@ -24,7 +24,7 @@
 //
 //  Rates live here; the amounts roll up into Budget Estimation.
 // ─────────────────────────────────────────────────────────────────────────────
-import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import './LeadCardHead.css';
 import { Wand2, Plus, Save, Trash2, Download, Upload, AlertTriangle, RefreshCw, Info, ExternalLink, Package } from "lucide-react";
 import api from "../../services/leadsapi.js";
@@ -34,6 +34,7 @@ import UnitSelectCell from "../Dropdowns/UnitSelectCell.js";
 import ItemNameAutocomplete from "../OrderBook/ItemNameAutocomplete.js";
 import { downloadStyledTemplate, readSheetRows, cell } from "./bomExcel.js";
 import { SUGGESTION_WARNING_LABELS, lineReason } from "../../constants/scopeActivities.js";
+import { usePurchaseHints, RateHintNote, HintPanelRow } from "./purchaseHints.js";
 import "./LeadBomTab.css";
 
 // Leads BOM Excel template columns (header + width). Import is per-scope-section,
@@ -54,37 +55,6 @@ const lineAmount = l => (Number(l.quantity) || 0) * (Number(l.unitRate) || 0);
 const variantLabel = v => [v?.make, v?.model].filter(Boolean).join(" ").trim();
 
 const GENERAL = "__general__"; // section key for lines with no scope link
-
-// ── Last-procured-cost hint ─────────────────────────────────────────────────
-// A read-only suggestion beside the rate: what this exact catalog item, in this
-// exact catalog make, last cost on a real PO. Never applied automatically.
-//
-// Keyed by item+make and NOT by _key or id: blankLine() mints a fresh _key on
-// every load() and a new line's id is null, so a key-based cache would go blank
-// after every save. Item+make survives reloads untouched.
-const hintKey = l => (l?.bomItemId && l?.variantId ? `${l.bomItemId}:${l.variantId}` : null);
-
-// Whether a purchased rate is even comparable to this line. The unit lives on the
-// LINE while a hint is shared across every line using that item+make, so this can
-// only be decided here — two lines can share one hint and disagree on unit.
-//
-// Normalisation stops at case and whitespace on purpose. A synonym table
-// ("Nos" = "each" = "pcs") is fuzzy matching wearing a hat, and the whole feature
-// is built on refusing to guess. A BLANK on either side is not a mismatch — most
-// lines carry no unit at all, and treating that as a conflict would disable apply
-// almost everywhere.
-const normUnit = u => String(u ?? "").trim().toLowerCase().replace(/\s+/g, " ");
-const unitsDiffer = (a, b) => {
-  const x = normUnit(a), y = normUnit(b);
-  return !!x && !!y && x !== y;
-};
-
-const fmtHintDate = iso => {
-  const d = new Date(`${iso}T00:00:00`);
-  return Number.isNaN(d.getTime())
-    ? iso
-    : d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" });
-};
 
 // Where a broken quantity RULE is fixed. The lead tab can only report the
 // symptom; the cure is always on the template, so every message that names it
@@ -325,7 +295,40 @@ const blankLine = (scopeItemId = "") => ({
   driverAttr: null, driverAttrKey: null, driverAttrLabel: null, autoQty: true,
   // Which template version this line's basis was copied from.
   sourceTemplateId: null, templateVersion: null,
+  // Which standard BOM (by capacity) and version this line was copied from.
+  standardBomId: null, standardBomVersion: null,
   _flags: [], _review: false,
+});
+
+/**
+ * What a suggestion is stamped with. A line copied from a standard BOM records the
+ * standard BOM; one built from the formula records the template — never both, so
+ * each "built from an older version" notice only speaks about its own source.
+ */
+export const suggestionMeta = (d) => (d?.source === "STANDARD"
+  ? { templateId: null, templateVersion: null,
+      standardBomId: d.standardBomId ?? null, standardBomVersion: d.standardBomVersion ?? null }
+  : { templateId: d?.templateId ?? null, templateVersion: d?.templateVersion ?? null,
+      standardBomId: null, standardBomVersion: null });
+
+/** The banner text naming the source a suggestion came from. */
+export const suggestionSourceText = (n) => {
+  if (!n || !n.source || n.source === "NONE") return null;
+  if (n.source === "STANDARD") {
+    return `Standard BOM for ${n.standardCapacityKw} kW, v${n.standardBomVersion} — fixed quantities and rates. Review before saving.`;
+  }
+  if (n.source === "MINED") {
+    return `Suggested from a similar ${n.sourceCapacity || ""} job — review quantities before saving.`;
+  }
+  return (n.noStandardFor ? `No standard BOM for ${n.noStandardFor} kW — ` : "")
+    + `Suggested from the formula template${n.templateVersion ? ` (v${n.templateVersion})` : ""} — review quantities before saving.`;
+};
+
+/** The parts of a suggestion response the banner needs. */
+export const suggestionSource = (d) => ({
+  source: d?.source, sourceCapacity: d?.sourceCapacity,
+  standardCapacityKw: d?.standardCapacityKw, standardBomVersion: d?.standardBomVersion,
+  noStandardFor: d?.noStandardFor, templateVersion: d?.templateVersion,
 });
 
 export default function LeadBomTab({ lead, currentUser, permissions, onRefreshLead, showSuccess, showError }) {
@@ -352,17 +355,6 @@ export default function LeadBomTab({ lead, currentUser, permissions, onRefreshLe
   // what-if as a starting point); "" = deliberately cleared, and stays cleared.
   const [newCapacity, setNewCapacity] = useState(null);
   const [templateStatus, setTemplateStatus] = useState(null);
-
-  // Last-procured-cost hints, keyed "bomItemId:variantId". A value of null is a
-  // remembered MISS — it stops a pair that has no history being re-asked on every
-  // keystroke, which a plain "not in the object" check would do.
-  const [hints, setHints] = useState({});
-  const hintCache = useRef({});
-  // Pairs a request is already fetching, so a second render cannot ask again for
-  // something still in flight.
-  const hintPending = useRef(new Set());
-  const [openHint, setOpenHint] = useState(null);   // _key of the row whose panel is open
-  const [staleDays, setStaleDays] = useState(90);
 
   const { confirmModal, showConfirmation } = useConfirmationModal();
   const fileInputRef = useRef(null);
@@ -411,6 +403,8 @@ export default function LeadBomTab({ lead, currentUser, permissions, onRefreshLe
           autoQty: l.autoQty !== false,
           sourceTemplateId: l.sourceTemplateId ?? null,
           templateVersion: l.templateVersion ?? null,
+          standardBomId: l.standardBomId ?? null,
+          standardBomVersion: l.standardBomVersion ?? null,
         }));
         setLines(sizeBlankAutoLines(mapped, kw));
       }
@@ -424,50 +418,9 @@ export default function LeadBomTab({ lead, currentUser, permissions, onRefreshLe
 
   useEffect(() => { load(); }, [load]);
 
-  // ── Last procured cost ────────────────────────────────────────────────────
-  // Only catalog-identified lines can be priced: a free-text line has no item or
-  // make to match on, and guessing from its typed name is exactly what this
-  // feature refuses to do.
-  const pairKeys = useMemo(
-    () => [...new Set(lines.map(hintKey).filter(Boolean))].sort(),
-    [lines]);
-
-  // One request per tab open, then deltas only. Every way a pair can appear —
-  // picking a make, picking an item, adding a line, importing, suggesting,
-  // loading a template — funnels through `lines`, so nothing needs its own hook.
-  //
-  // Responses are NOT sequence-guarded, deliberately. Each request writes only the
-  // keys it asked for and asks only for keys nobody else is fetching, so two
-  // replies can never disagree about a key and a slow one is still correct when it
-  // lands. Discarding it by sequence would strand those pairs with no hint until
-  // something unrelated changed the line set.
-  useEffect(() => {
-    if (loading) return;
-    const missing = pairKeys.filter(k => !(k in hintCache.current) && !hintPending.current.has(k));
-    if (missing.length === 0) return;
-
-    missing.forEach(k => hintPending.current.add(k));
-    (async () => {
-      try {
-        const res = await api.get(`/leads/${lead.id}/bom/purchase-hints`,
-                                  { params: { pairs: missing.join(",") } });
-        const got = res?.data?.hints || {};
-        // Misses are cached as explicit nulls — see the state comment above.
-        for (const k of missing) hintCache.current[k] = got[k] ?? null;
-        if (res?.data?.staleDays != null) setStaleDays(res.data.staleDays);
-        setHints({ ...hintCache.current });
-      } catch (e) {
-        // A missing price hint is never worth a toast: the tab is fully usable
-        // without it and the rate field behaves exactly as it always has. Nothing
-        // is cached, so the next change to the line set retries.
-        if (e?.message !== "SESSION_EXPIRED") console.warn("Price hints unavailable", e);
-      } finally {
-        missing.forEach(k => hintPending.current.delete(k));
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pairKeys.join("|"), loading, lead.id]);
-
+  // ── Last procured cost (purchaseHints.js) ─────────────────────────────────
+  const { hintFor, staleDays, openHint, setOpenHint } =
+    usePurchaseHints(lines, `/leads/${lead.id}/bom/purchase-hints`, !loading);
 
   // ── Capacity ──────────────────────────────────────────────────────────────
   // Typing re-derives every auto line immediately, so the effect of a what-if is
@@ -711,6 +664,8 @@ export default function LeadBomTab({ lead, currentUser, permissions, onRefreshLe
     // Stamped so this lead can later tell that its BOM predates the template.
     sourceTemplateId: meta?.templateId ?? null,
     templateVersion: meta?.templateVersion ?? null,
+    standardBomId: meta?.standardBomId ?? null,
+    standardBomVersion: meta?.standardBomVersion ?? null,
     _flags: Array.isArray(b.flags) ? b.flags : [],
     _review: !!b.review,
   });
@@ -746,14 +701,16 @@ export default function LeadBomTab({ lead, currentUser, permissions, onRefreshLe
         return;
       }
       const kw = await resolveSuggestionCapacity(d);
-      const meta = { templateId: d.templateId ?? null, templateVersion: d.templateVersion ?? null };
+      const meta = suggestionMeta(d);
       setLines(recompute(suggested.map(b => toLine(b, scopeIdByActivity(b.scopeActivity), meta)), kw));
       setWarnings(d.warnings || []);
-      setSourceNote({ source: d.source, sourceCapacity: d.sourceCapacity });
+      setSourceNote(suggestionSource(d));
       showSuccess?.(
         d.source === "MINED"
           ? `Suggested from a similar ${d.sourceCapacity || ""} job. Review and save.`
-          : "Suggested from the standard template. Review and save."
+          : d.source === "STANDARD"
+            ? `Copied the standard BOM for ${d.standardCapacityKw} kW (v${d.standardBomVersion}). Review and save.`
+            : "Suggested from the standard template. Review and save."
       );
     } catch (e) {
       fail("Failed to suggest BOM", e);
@@ -789,7 +746,8 @@ export default function LeadBomTab({ lead, currentUser, permissions, onRefreshLe
         return;
       }
       const kw = await resolveSuggestionCapacity(d);
-      const meta = { templateId: d.templateId ?? null, templateVersion: d.templateVersion ?? null };
+      const meta = suggestionMeta(d);
+      setSourceNote(suggestionSource(d));
       // Replace only this section's lines; keep every other line untouched.
       const keySet = new Set(secLines.map(l => l._key));
       setLines(prev => recompute([
@@ -843,6 +801,8 @@ export default function LeadBomTab({ lead, currentUser, permissions, onRefreshLe
           autoQty: l.autoQty !== false,
           sourceTemplateId: l.sourceTemplateId ?? null,
           templateVersion: l.templateVersion ?? null,
+          standardBomId: l.standardBomId ?? null,
+          standardBomVersion: l.standardBomVersion ?? null,
         })),
       });
       if (res?.success) {
@@ -891,6 +851,7 @@ export default function LeadBomTab({ lead, currentUser, permissions, onRefreshLe
   const uncomputed = lines.filter(l => qtyStatus(l, hasKw)?.kind === "blocked").length;
   const ts = templateStatus || {};
   const templateOutdated = !!ts.outdated;
+  const standardOutdated = !!ts.standard?.outdated;
   // A BOM with unknown provenance is only worth mentioning when re-running would
   // actually change something — see bomTemplateStatus. The definite "outdated"
   // notice always wins over this maybe.
@@ -978,6 +939,31 @@ export default function LeadBomTab({ lead, currentUser, permissions, onRefreshLe
           </div>
         )}
 
+        {/* Lines copied from a standard BOM (by capacity) are a copy: editing the
+            standard never reaches them. Say when it has moved on, and offer the re-run. */}
+        {standardOutdated && (
+          <div className="lbm-notice lbm-notice--warn">
+            <RefreshCw size={15} className="lbm-notice-icon" />
+            <div className="lbm-notice-body">
+              <b>This BOM was copied from an older version of the standard BOM.</b>
+              <span>
+                Saved from v{ts.standard.savedVersion ?? "?"} of the {ts.standard.capacityKw} kW standard BOM;
+                v{ts.standard.currentVersion} is current now. This lead keeps its copy until the suggestion is re-run.
+              </span>
+              {canEdit && (
+                <div className="lbm-notice-actions">
+                  <button className="lbm-btn-ghost" onClick={suggestBom} disabled={suggesting}>
+                    <Wand2 size={13} /> {suggesting ? "Suggesting…" : "Re-run the suggestion"}
+                  </button>
+                  <a className="lbm-btn-ghost" href={TEMPLATE_ADMIN_PATH} target="_blank" rel="noreferrer">
+                    Open the template <ExternalLink size={12} />
+                  </a>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* A BOM saved before template versions were recorded can't prove it is
             current — but saying so on its own would cry wolf, so this appears only
             when the template's rule for one of these materials has actually moved. */}
@@ -1044,12 +1030,8 @@ export default function LeadBomTab({ lead, currentUser, permissions, onRefreshLe
           </div>
         </div>
 
-        {sourceNote && sourceNote.source && sourceNote.source !== "NONE" && (
-          <div className="lbm-source-note">
-            {sourceNote.source === "MINED"
-              ? `Suggested from a similar ${sourceNote.sourceCapacity || ""} job — review quantities before saving.`
-              : "Suggested from the standard template — review quantities before saving."}
-          </div>
+        {suggestionSourceText(sourceNote) && (
+          <div className="lbm-source-note">{suggestionSourceText(sourceNote)}</div>
         )}
         {stripWarnings.length > 0 && (
           <div className="lbm-warn">
@@ -1131,11 +1113,7 @@ export default function LeadBomTab({ lead, currentUser, permissions, onRefreshLe
                       {secLines.map((l, i) => {
                         const status = qtyStatus(l, hasKw);
                         const blocked = status?.kind === "blocked";
-                        // Absent OR null both mean "no price to suggest" — null is a
-                        // remembered miss. Either way there is nothing to render, which
-                        // is how a blank never gets shown as if it were a price.
-                        const hint = hints[hintKey(l)] || null;
-                        const rateClash = hint ? unitsDiffer(hint.unit, l.unit) : false;
+                        const hint = hintFor(l);
                         const hintOpen = openHint === l._key;
                         return (
                         <React.Fragment key={l._key}>
@@ -1228,46 +1206,9 @@ export default function LeadBomTab({ lead, currentUser, permissions, onRefreshLe
                           <td className="lbm-c-rate">
                             <input className="lbm-inp" type="number" min="0" step="any" value={l.unitRate}
                               disabled={!canEdit} onChange={e => updLine(l._key, "unitRate", e.target.value)} />
-                            {/* What this item last actually cost. A suggestion only —
-                                the estimator clicks to take it, and the ex-GST label
-                                is on the caption because a procured rate excludes tax,
-                                freight and handling and is not a landed cost. */}
-                            {hint && (
-                              <span className={`lbm-rate-note lbm-rate-note--${
-                                hint.match === "ITEM" ? "other" : hint.stale ? "stale" : "ok"}`}>
-                                {hint.match === "ITEM" && (
-                                  // The other make's name LEADS, so this can never be
-                                  // misread as the price of the make actually selected.
-                                  <span className="lbm-rate-make" title="This make was never purchased. Price shown is for a different make.">
-                                    {hint.makeLabel} ·
-                                  </span>
-                                )}
-                                {canEdit ? (
-                                  <button type="button" className="lbm-rate-apply"
-                                    disabled={rateClash}
-                                    title={rateClash
-                                      ? `Purchased per ${hint.unit}, this line is per ${l.unit} — not comparable, so it cannot be applied.`
-                                      : `Use ₹${fmtINR(hint.unitRate)} — last procured cost, ex-GST`}
-                                    onClick={() => applyHint(l._key, hint)}>
-                                    ₹{fmtINR(hint.unitRate)}
-                                  </button>
-                                ) : (
-                                  <span className="lbm-rate-apply lbm-rate-apply--ro">₹{fmtINR(hint.unitRate)}</span>
-                                )}
-                                <span className="lbm-rate-tag">ex-GST</span>
-                                {hint.stale && <span className="lbm-rate-tag lbm-rate-tag--stale">
-                                  {`${hint.ageDays}d old`}</span>}
-                                {rateClash && <span className="lbm-rate-tag lbm-rate-tag--clash"
-                                  title={`Purchased per ${hint.unit}; this line is per ${l.unit}.`}>
-                                  {`per ${hint.unit} ≠ ${l.unit}`}</span>}
-                                <button type="button" className="lbm-rate-more"
-                                  aria-expanded={hintOpen}
-                                  title={hintOpen ? "Hide purchase details" : "Show when, from whom, and how many"}
-                                  onClick={() => setOpenHint(hintOpen ? null : l._key)}>
-                                  {hintOpen ? "▾" : "▸"}
-                                </button>
-                              </span>
-                            )}
+                            <RateHintNote hint={hint} line={l} canEdit={canEdit} open={hintOpen}
+                              onToggle={() => setOpenHint(hintOpen ? null : l._key)}
+                              onApply={() => applyHint(l._key, hint)} />
                           </td>
                           <td className="lbm-c-amt lbm-amt">₹{fmtINR(lineAmount(l))}</td>
                           <td className="lbm-c-notes">
@@ -1291,49 +1232,7 @@ export default function LeadBomTab({ lead, currentUser, permissions, onRefreshLe
                             </td>
                           )}
                         </tr>
-                        {/* A real row rather than a floating card: .lbm-table-wrap
-                            scrolls horizontally, and a popover would be clipped by it.
-                            Draft POs count towards this hint, so every line carries its
-                            PO status — a price nobody has approved says so. */}
-                        {hint && hintOpen && (
-                          <tr className="lbm-hint-row">
-                            <td colSpan={9 + (canEdit ? 2 : 0)}>
-                              <div className="lbm-hint-panel">
-                                <div className="lbm-hint-head">
-                                  Last {hint.history.length === 1 ? "purchase" : `${hint.history.length} purchases`} ·
-                                  {" "}procured cost, ex-GST (excludes tax, freight and handling — not landed cost)
-                                  {hint.match === "ITEM" && " · a DIFFERENT make: the one you selected was never purchased"}
-                                </div>
-                                <table className="lbm-hint-table">
-                                  <thead>
-                                    <tr>
-                                      <th>Date</th><th>Vendor</th><th className="lbm-hint-num">Qty</th>
-                                      <th className="lbm-hint-num">Rate</th><th>Make</th><th>PO</th><th>Status</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {hint.history.map((r, hi) => (
-                                      <tr key={`${r.poNo}-${hi}`}>
-                                        <td>{fmtHintDate(r.orderDate)}</td>
-                                        <td>{r.vendorName || "—"}</td>
-                                        <td className="lbm-hint-num">
-                                          {Number(r.quantity).toLocaleString("en-IN")} {r.unit}
-                                        </td>
-                                        <td className="lbm-hint-num">₹{fmtINR(r.unitRate)}</td>
-                                        <td>{r.makeLabel || "—"}</td>
-                                        <td>{r.poNo}</td>
-                                        <td>{r.poStatus || "—"}</td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                                <div className="lbm-hint-foot">
-                                  Ordered rate, not amount paid. Flagged stale after {staleDays} days.
-                                </div>
-                              </div>
-                            </td>
-                          </tr>
-                        )}
+                        {hintOpen && <HintPanelRow hint={hint} colSpan={9 + (canEdit ? 2 : 0)} staleDays={staleDays} />}
                         </React.Fragment>
                         );
                       })}

@@ -3,11 +3,11 @@
 //  status shown everywhere else). When status is "Won", the award fields reveal
 //  and a linked-project affordance appears.
 //
-//  The linked project is UI-ONLY here: a won tender would create a linked project
-//  in the Projects module (contract value seeds the budget). No project is
-//  created in this frontend-only build.
+//  The linked project is set by the server when an Order Book for the tender's
+//  client creates its project (OrderBookService.linkTenderToProject).
 // ─────────────────────────────────────────────────────────────────────────────
 import React from 'react';
+import { Link } from 'react-router-dom';
 import FilterSelect from '../Dropdowns/FilterSelect';
 import { TENDER_STATUSES, OUR_RANKS, LOSS_REASONS } from '../../services/tenderData';
 
@@ -64,11 +64,11 @@ export default function TenderResultTab({ tender, patch }) {
           <div className="tnd-project-strip">
             <span className="tnd-project-strip-tag">Linked Project</span>
             {tender.projectId
-              ? <span className="tnd-link-chip">🔗 {tender.projectId}</span>
-              : <span className="tnd-link-chip tnd-link-chip--none">No project linked yet — will be created on award</span>}
+              ? <Link className="tnd-link-chip" to={`/projects/${tender.projectId}`}>🔗 {tender.projectId} →</Link>
+              : <span className="tnd-link-chip tnd-link-chip--none">No project linked yet</span>}
             <span className="tnd-project-strip-note">
-              A won tender creates a linked project in the Projects module, with the contract value seeding the project budget.
-              Shown here as an indicator only — no project is created in this frontend-only build.
+              Won creates this tender's client. Creating an Order Book for that client creates the project and links it here
+              automatically. Record the performance security (PBG) on the Performance Security tab.
             </span>
           </div>
         </div>

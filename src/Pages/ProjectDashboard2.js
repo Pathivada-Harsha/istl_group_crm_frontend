@@ -7,7 +7,7 @@ import {
   MapPin, Building2, User, Percent,
   RefreshCw, Receipt, CreditCard, Wallet,
   Plane, Utensils, MapPin as MapPinIcon, Hotel, Eye, EyeOff, ChevronDown, ChevronUp, X,
-  Layers, Globe, Tag, LayoutGrid, List as ListIcon
+  Layers, Globe, Tag, LayoutGrid, List as ListIcon, ShieldCheck
 } from 'lucide-react';
 import { FiDownload, FiFileText, FiGrid } from 'react-icons/fi';
 import * as XLSX from 'xlsx';
@@ -25,6 +25,8 @@ import CrmPreloader from "../components/preLoader.js";
 // each project. Its CSS lives in OrderBookDetail.css.
 import { ProgressTab } from '../components/projects/orderBookTabsPorted.js';
 import projectsApi from '../services/projectsApi.js';
+import { pbgSummary, fmtDate as fmtPbgDate } from '../services/tenderData.js';
+import ProjectPerformanceSecurityCard from '../components/projects/ProjectPerformanceSecurityCard.js';
 import { techProgressPct, fmtTechProgress, NO_TECH_PROGRESS } from '../utils/projectProgress.js';
 import '../pages-css/OrderBookDetail.css';
 import {
@@ -3577,6 +3579,10 @@ const ProjectDashboard = () => {
   const [projectCapacity, setProjectCapacity] = useState(null); // single-project capacity
   const [showSpentModal, setShowSpentModal] = useState(false); // Amount Spent breakdown modal
   const [showCashModal,  setShowCashModal]  = useState(false); // Cash Deficit/In-Hand breakdown modal
+  // Performance Security (PBG) of the won tender this project came from; tender is null
+  // for every other project, which hides the tile. Shown on its own — not part of cash.
+  const [pbgData,        setPbgData]        = useState(null);
+  const [showPbgModal,   setShowPbgModal]   = useState(false);
   const [showProfitModal, setShowProfitModal] = useState(false); // Profit breakdown modal
   const [showProgressModal, setShowProgressModal] = useState(false); // Technical vs Financial progress breakdown
   const [progressPhases, setProgressPhases] = useState(null); // tech-scope phases for the breakdown modal
@@ -3706,6 +3712,22 @@ const ProjectDashboard = () => {
     }
     else { setProjectCapacity(null); fetchAggregated(); fetchCapacity(); }
   }, [mode, projectId, groupName, subGroupName]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── PBG for the selected project (tender projects only) ───────────────────
+  useEffect(() => {
+    setPbgData(null);
+    setShowPbgModal(false);
+    if (!projectId) return undefined;
+    let cancelled = false;
+    fetch(`${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/performance-securities`, { credentials: 'include' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(json => { if (!cancelled && json?.success) setPbgData(json.data); })
+      .catch(() => { /* non-fatal: no tile */ });
+    return () => { cancelled = true; };
+  }, [projectId]);
+  const pbg = pbgData?.tender
+    ? pbgSummary(pbgData.securities, pbgData.tender.contractValue, pbgData.tender.performanceSecurityPct)
+    : null;
 
   // ── Fetch capacity for single project using filter context (subGroupName is known from dropdown) ─
   useEffect(() => {
@@ -3965,6 +3987,33 @@ const ProjectDashboard = () => {
                       <div className="kpi-subtitle">{dashboardData.financialData.cashDeficit > 0 ? 'Paid more than received' : 'Received minus paid'}</div>
                     </div>
                   </div>
+
+                  {/* Performance Security (PBG) — tender projects only; separate from cash */}
+                  {pbg && (() => {
+                    const none = !pbgData.securities.length;
+                    const color = pbg.expiring.length ? '#ef4444' : (none || pbg.shortfall > 0) ? '#f59e0b' : '#22c55e';
+                    const sub = none ? 'Not recorded on the tender yet'
+                      : pbg.expiring.length ? `⚠ ${pbg.expiring.length} expiring within 30 days`
+                      : pbg.shortfall > 0 ? `${fmtKpi(pbg.shortfall)} still to furnish`
+                      : pbg.nextExpiry ? `Valid till ${fmtPbgDate(pbg.nextExpiry)}` : 'Furnished';
+                    return (
+                      <div
+                        className="kpi-card kpi-card-clickable"
+                        style={{ borderTopColor: color }}
+                        onClick={() => setShowPbgModal(true)}
+                        title="Click to see the guarantees"
+                      >
+                        <div className="kpi-icon" style={{ color }}><ShieldCheck size={36} /></div>
+                        <div className="kpi-content">
+                          <div className="kpi-value">{fmtKpi(pbg.live)}</div>
+                          <div className="kpi-label">Performance Security (PBG)<span className="kpi-click-hint"> 🔍</span></div>
+                          <div className="kpi-subtitle">
+                            {pbg.required > 0 ? `Required ${fmtKpi(pbg.required)} · ` : ''}{sub}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
                 )}
 
@@ -4035,6 +4084,14 @@ const ProjectDashboard = () => {
             // ── CASH POSITION ───────────────────────────────────────────────
             { group: 'Cash Position',           groupIcon: isDeficit ? '🔴' : '🟢', isGroupHeader: true },
             { label: isDeficit ? 'Cash Deficit' : 'Cash in Hand', ref: 'c − g', val: cashAbs, pctVal: pct(cashAbs,totalVal), t: tone('plain'), badge: isDeficit ? '🔴 Deficit' : '🟢 Surplus', badgeKind: isDeficit ? 'danger' : 'success', bold: true },
+            // ── PERFORMANCE SECURITY (tender projects only; not part of cash) ──
+            ...(pbg ? [
+              { group: 'Performance Security (PBG)', groupIcon: '🛡', isGroupHeader: true },
+              ...(pbg.required > 0 ? [{ label: 'PBG Required', ref: '% of a', val: pbg.required, pctVal: pct(pbg.required, totalVal), t: tone('plain') }] : []),
+              { label: 'PBG With Client', ref: 'live', val: pbg.live, pctVal: pct(pbg.live, totalVal), t: tone('plain'),
+                badge: pbg.expiring.length ? '⚠ Expiring' : pbg.shortfall > 0 || !pbg.live ? '◷ Short' : '✓ Furnished',
+                badgeKind: pbg.expiring.length ? 'danger' : pbg.shortfall > 0 || !pbg.live ? 'warning' : 'success', bold: true },
+            ] : []),
           ];
 
           // Column header config
@@ -4927,6 +4984,23 @@ const ProjectDashboard = () => {
       )}
 
       {/* ─── Cash Flow Breakdown Modal ──────────────────────────────────────── */}
+      {showPbgModal && pbg && (
+        <div className="spent-modal-overlay" onClick={() => setShowPbgModal(false)}>
+          <div className="spent-modal" onClick={e => e.stopPropagation()}>
+            <div className="spent-modal-header">
+              <div className="spent-modal-title-row">
+                <ShieldCheck size={22} style={{ color: '#0b63d6' }} />
+                <h2 className="spent-modal-title">Performance Security (PBG)</h2>
+              </div>
+              <button className="spent-modal-close" onClick={() => setShowPbgModal(false)}><X size={20} /></button>
+            </div>
+            <div className="spent-modal-body">
+              <ProjectPerformanceSecurityCard projectUniqueId={projectId} />
+            </div>
+          </div>
+        </div>
+      )}
+
       {showCashModal && dashboardData?.financialData && (() => {
         const fd = dashboardData.financialData;
         const isCompleted  = fd.isCompleted;

@@ -15,7 +15,8 @@ const DEFAULT_STATE = {
   Sales: false,
   Projects: false,
   Procurement: false,
-  'Office Use': false,
+  'Master Data': false,
+  Administration: false,
 };
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -128,7 +129,9 @@ function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }) {
       Procurement: 'M8 17a2 2 0 11-4 0 2 2 0 014 0zM19 17a2 2 0 11-4 0 2 2 0 014 0zM3 6h11v9H3V6zm11 3h4l3 3v3h-3',
       // Bank / institution — lending, distinct from the folder and cart icons.
       Lender: 'M3 21h18M4 10h16M5 10V21m14-11v11M9 10v11m6-11v11M12 3l9 5H3l9-5z',
-      'Office Use': 'M3 21h18M5 21V5a2 2 0 012-2h6a2 2 0 012 2v16M9 9h1m-1 4h1m4-4h1m-1 4h1M19 21V9a2 2 0 00-2-2h-2v14',
+      // Stacked database — the lists and catalogues everything else is built from.
+      'Master Data': 'M4 7c0-1.657 3.582-3 8-3s8 1.343 8 3-3.582 3-8 3-8-1.343-8-3zm0 0v10c0 1.657 3.582 3 8 3s8-1.343 8-3V7M4 12c0 1.657 3.582 3 8 3s8-1.343 8-3',
+      Administration: 'M3 21h18M5 21V5a2 2 0 012-2h6a2 2 0 012 2v16M9 9h1m-1 4h1m4-4h1m-1 4h1M19 21V9a2 2 0 00-2-2h-2v14',
     };
     // Generic folder icon as a safe fallback for any future collapsible group.
     return map[groupTitle] || 'M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7z';
@@ -334,38 +337,50 @@ function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }) {
         },
       ],
     },
+    // "Office Use" is split in two, each with its own menu permission
+    // (menu_items.master_data / .administration). Both were granted to every
+    // office_use holder, so nobody lost access; office_use itself still gates
+    // Project Access Manager under Projects.
     {
-      title: 'Office Use',
+      // The lists and catalogues everything else is built from.
+      title: 'Master Data',
       collapsible: true,
       items: [
         {
           name: 'Add New Group / Project',
           path: '/officeuse/add-group-project',
-          permission: 'OFFICE_USE',
+          permission: 'MASTER_DATA',
           icon: 'M12 4v16m8-8H4',
-        },
-        {
-          name: 'Add New Roles / Permissions',
-          path: '/officeuse/roles-permissions',
-          permission: 'OFFICE_USE',
-          icon: 'M12 8a4 4 0 100 8 4 4 0 000-8zm8.94 4a6.94 6.94 0 00-.1-1l2.02-1.57-2-3.46-2.38.96a7.02 7.02 0 00-1.73-1l-.36-2.54h-4l-.36 2.54a7.02 7.02 0 00-1.73 1l-2.38-.96-2 3.46 2.02 1.57a6.94 6.94 0 000 2l-2.02 1.57 2 3.46 2.38-.96a7.02 7.02 0 001.73 1l.36 2.54h4l.36-2.54a7.02 7.02 0 001.73-1l2.38.96 2-3.46-2.02-1.57c.07-.33.1-.66.1-1z',
         },
         {
           name: 'Lead Scope / BOM Templates',
           path: '/officeuse/lead-admin',
-          permission: 'OFFICE_USE',
+          permission: 'MASTER_DATA',
           icon: 'M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4',
         },
         {
           name: 'Master Items (BOM Catalog)',
           path: '/officeuse/item-master',
-          permission: 'OFFICE_USE',
+          permission: 'MASTER_DATA',
           icon: 'M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-14L4 7m8 4v10M4 7v10l8 4',
+        },
+      ],
+    },
+    {
+      // Everything else that was "Office Use": who can do what, and monitoring.
+      title: 'Administration',
+      collapsible: true,
+      items: [
+        {
+          name: 'Add New Roles / Permissions',
+          path: '/officeuse/roles-permissions',
+          permission: 'ADMINISTRATION',
+          icon: 'M12 8a4 4 0 100 8 4 4 0 000-8zm8.94 4a6.94 6.94 0 00-.1-1l2.02-1.57-2-3.46-2.38.96a7.02 7.02 0 00-1.73-1l-.36-2.54h-4l-.36 2.54a7.02 7.02 0 00-1.73 1l-2.38-.96-2 3.46 2.02 1.57a6.94 6.94 0 000 2l-2.02 1.57 2 3.46 2.38-.96a7.02 7.02 0 001.73 1l.36 2.54h4l.36-2.54a7.02 7.02 0 001.73-1l2.38.96 2-3.46-2.02-1.57c.07-.33.1-.66.1-1z',
         },
         {
           name: 'Login & Activity Monitor',
           path: '/officeuse/login-activity',
-          permission: 'OFFICE_USE',
+          permission: 'ADMINISTRATION',
           icon: 'M22 12h-4l-3 9L9 3l-3 9H2',
         },
       ],

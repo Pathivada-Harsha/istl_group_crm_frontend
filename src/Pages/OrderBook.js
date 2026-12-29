@@ -379,6 +379,7 @@ function OrderBook() {
   }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
+    if (!canView) return;
     // When page/size/group changes, use the correct fetch based on active filters
     if (searchTerm || statusFilter !== 'All' || fromDate || toDate) {
       handleSearch();
@@ -387,9 +388,10 @@ function OrderBook() {
     }
     fetchGroups();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentPage, rowsPerPage, groupName, subGroupName, user?.id]);
+  }, [currentPage, rowsPerPage, groupName, subGroupName, user?.id, canView]);
 
   useEffect(() => {
+    if (!canView) return;
     // When filters change, always reset to page 1
     if (searchTerm || statusFilter !== 'All' || fromDate || toDate) {
       setCurrentPage(1);
@@ -1021,6 +1023,28 @@ function OrderBook() {
     }
   };
 
+  // Read-only details modal. The list row has the header fields; the line items
+  // come from /items, so the modal opens at once and the items table fills in.
+  const handleView = async (orderBook) => {
+    if (!canView) return;
+    setSelectedOrderBook({ ...orderBook, items: null });
+    setShowViewModal(true);
+    try {
+      const response = await fetch(`${API_BASE_URL}/order-book/${orderBook.id}/items`, {
+        credentials: "include",
+        headers: { 'User-Id': user.id, 'User-Role': user.role }
+      });
+      if (!response.ok) throw new Error('Failed to fetch items');
+      const data = await response.json();
+      setSelectedOrderBook(prev => prev && prev.id === orderBook.id
+        ? { ...prev, items: data.success ? (data.data || []) : [] }
+        : prev);
+    } catch (err) {
+      setSelectedOrderBook(prev => prev && prev.id === orderBook.id ? { ...prev, items: [] } : prev);
+      showError(err.message || 'Error loading order book items');
+    }
+  };
+
   // The order book detail view is gone — everything it showed beyond the Overview
   // (Technical Scope, BOM, Financials, Progress) now lives in the Projects module,
   // so the list is the whole page. A stale ?view=<id> link is stripped rather than
@@ -1460,7 +1484,8 @@ function OrderBook() {
       render: (o) => (
         <td key="actions">
           <div className="orderbook-actions-inline" onClick={e => e.stopPropagation()}>
-            <button className="orderbook-icon-btn ob-edit"   onClick={() => canEdit   && handleEdit(o)}          title={canEdit   ? "Edit"      : "No permission to edit"}   disabled={!canEdit}  ><Edit2 size={14} /></button>
+            <button className="orderbook-icon-btn ob-view"   onClick={() => handleView(o)} title="View details"><Eye size={14} /></button>
+            <button className="orderbook-icon-btn ob-edit"  onClick={() => canEdit   && handleEdit(o)}          title={canEdit   ? "Edit"      : "No permission to edit"}   disabled={!canEdit}  ><Edit2 size={14} /></button>
             <button className="orderbook-icon-btn ob-upload" onClick={() => canUpload && handlePOUploadClick(o)} title={canUpload ? "Upload PO" : "No permission to upload"} disabled={!canUpload}><FaCloudUploadAlt /></button>
             <button className="orderbook-icon-btn ob-delete" onClick={() => canDelete && handleDeleteClick(o.id)} title={canDelete ? "Delete"    : "No permission to delete"} disabled={!canDelete}><Trash2 size={14} /></button>
           </div>
@@ -1475,6 +1500,16 @@ function OrderBook() {
       ? <span className="ob-sort-icon ob-sort-active">↑</span>
       : <span className="ob-sort-icon ob-sort-active">↓</span>;
   };
+
+  // Without ORDER_BOOK VIEW the page shows nothing but this; the fetch effects
+  // above are skipped too, so no order book data is requested.
+  if (!canView) return (
+    <div className="orderbook-page">
+      <div className="orderbook-no-permission">
+        You don't have permission to view order books. Please contact your administrator.
+      </div>
+    </div>
+  );
 
   return (
     <>
@@ -1646,7 +1681,7 @@ function OrderBook() {
                 </tr>
               ) : (
                 sortedOrderBooks.map((order, idx) => (
-                  <tr key={order.id}>
+                  <tr key={order.id} className="ob-row-clickable" onClick={() => handleView(order)} title="Click to view details">
                     {columnOrder
                       .filter(key => visibleColumns[key])
                       .map(key => columnMeta[key].render(order, idx))}
@@ -1724,7 +1759,7 @@ function OrderBook() {
 
       {/* ── View Modal ───────────────────────────────────────────────── */}
       {showViewModal && selectedOrderBook && (
-        <div className="orderbook-modal-overlay" onClick={(e) => e.stopPropagation()}>
+        <div className="orderbook-modal-overlay" onClick={() => closeModal(setShowViewModal)}>
           <div className="orderbook-modal orderbook-modal-large" onClick={(e) => e.stopPropagation()}>
             <div className="orderbook-modal-header">
               <h2>Order Book Details</h2>
@@ -1800,6 +1835,18 @@ function OrderBook() {
               </div>
 
               {/* Items */}
+              {selectedOrderBook.items === null && (
+                <div className="orderbook-card">
+                  <h3>Order Items</h3>
+                  <p className="orderbook-view-muted">Loading items…</p>
+                </div>
+              )}
+              {Array.isArray(selectedOrderBook.items) && selectedOrderBook.items.length === 0 && (
+                <div className="orderbook-card">
+                  <h3>Order Items</h3>
+                  <p className="orderbook-view-muted">No items on this order book.</p>
+                </div>
+              )}
               {selectedOrderBook.items && selectedOrderBook.items.length > 0 && (
                 <div className="orderbook-card">
                   <h3>Order Items</h3>
@@ -1884,6 +1931,19 @@ function OrderBook() {
                   <h3>Remarks</h3>
                   <p>{selectedOrderBook.remarks}</p>
                 </div>
+              )}
+            </div>
+
+            <div className="orderbook-modal-actions">
+              <button type="button" className="orderbook-btn orderbook-btn-secondary" onClick={() => closeModal(setShowViewModal)}>Close</button>
+              {canEdit && (
+                <button
+                  type="button"
+                  className="orderbook-btn orderbook-btn-primary"
+                  onClick={() => { const o = selectedOrderBook; closeModal(setShowViewModal); handleEdit(o); }}
+                >
+                  <Edit2 size={14} /> Edit
+                </button>
               )}
             </div>
           </div>

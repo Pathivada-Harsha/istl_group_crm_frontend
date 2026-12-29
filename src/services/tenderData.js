@@ -126,6 +126,44 @@ export const emdSummary = (t) => {
   return { status, paid, refunded, blocked, deducted, refundDue, expiring };
 };
 
+// Performance Security / PBG — furnished after award; a tender can have several.
+// Must match TenderPerformanceSecurityService.STATUSES on the backend.
+export const PBG_STATUSES = ['Pending', 'Submitted', 'Extended', 'Released', 'Invoked'];
+export const PBG_INSTRUMENTS = [
+  'Bank Guarantee', 'Insurance Surety Bond', 'FDR', 'Demand Draft', 'Online (NEFT / RTGS)', 'Other',
+];
+// Still with the client (counts toward the requirement and can expire).
+export const PBG_LIVE = new Set(['Submitted', 'Extended']);
+
+/**
+ * Where a tender's (or project's) performance securities stand.
+ *   required — contract value × performance security %, when both are known
+ *   live     — total of Submitted / Extended securities
+ *   shortfall— required − live, when positive
+ *   expiring — live rows whose validity ends within 30 days (or already has)
+ *   nextExpiry — earliest valid-till among live rows
+ */
+export const pbgSummary = (securities, contractValue, pct) => {
+  const rows = securities || [];
+  const cv = Number(contractValue) || 0;
+  const p = Number(pct) || 0;
+  const required = cv > 0 && p > 0 ? Math.round(cv * p) / 100 : 0;
+  const liveRows = rows.filter((s) => PBG_LIVE.has(s.status));
+  const live = liveRows.reduce((a, s) => a + (Number(s.amount) || 0), 0);
+  const expiring = liveRows.filter((s) => s.validTill && pbgDaysLeft(s.validTill) <= 30);
+  const nextExpiry = liveRows.map((s) => s.validTill).filter(Boolean).sort()[0] || '';
+  return { required, live, shortfall: required > live ? required - live : 0, expiring, nextExpiry };
+};
+
+/** Whole days from today until a yyyy-mm-dd date (negative once past). */
+export const pbgDaysLeft = (d) => {
+  const t = new Date(d);
+  if (isNaN(t.getTime())) return Infinity;
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  t.setHours(0, 0, 0, 0);
+  return Math.round((t - today) / 86400000);
+};
+
 // The EMD instrument's validity has run out and the money has not come back —
 // the list shows EMD Valid Till in red.
 export const emdValidTillLapsed = (t) => {

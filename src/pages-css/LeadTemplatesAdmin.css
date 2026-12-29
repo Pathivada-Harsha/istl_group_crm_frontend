@@ -347,3 +347,78 @@ select.lta-inp { cursor: pointer; }
 [data-theme="dark"] .lta-import-errs { background: #2A1212; color: #F87171; border-color: #4D1D1D; }
 .lta-import-errs ul { margin: 4px 0 0; padding-left: 18px; }
 .lta-preview-sub { padding-left: 18px; color: var(--ct-6b7280, #6B7280); }
+
+/* ── Standard BOMs by capacity ── */
+.lta-fieldset { display: contents; border: 0; padding: 0; margin: 0; min-width: 0; }
+.lta-inp[aria-invalid="true"] { border-color: var(--c-dc2626, #DC2626); }
+.lta-field-err { display: block; margin-top: 2px; font-size: 11px; color: var(--ct-dc2626, #DC2626); white-space: normal; }
+[data-theme="dark"] .lta-field-err { color: #F87171; }
+.lta-subrow > td { padding: 0 8px 4px; background: var(--c-fbfcfe, #FBFCFE); border-bottom: 1px solid var(--c-e5e7eb, #E5E7EB); }
+[data-theme="dark"] .lta-subrow > td { background: #101827; border-bottom-color: #2b3b57; }
+.lta-sb-add { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+.lta-sb-add > .lta-field { min-width: 160px; }
+.lta-sb-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; }
+.lta-sb-head b { color: var(--ct-111827, #111827); }
+.lta-sb-total { margin-left: auto; font-size: 13px; }
+.lta-sb-row-open > td { background: var(--c-f0f4fb, #F0F4FB); }
+.lta-sb-row-open > td:first-child { box-shadow: inset 3px 0 0 var(--c-1b3a6b, #1B3A6B); }
+[data-theme="dark"] .lta-sb-row-open > td { background: #16233a; }
+[data-theme="dark"] .lta-sb-head b { color: #d7e2f3; }
+
+/* List → detail: a capacity opens as its own view inside the tab. */
+.lta-sb-row { cursor: pointer; }
+.lta-sb-row:hover > td { background: var(--c-f0f4fb, #F0F4FB); }
+[data-theme="dark"] .lta-sb-row:hover > td { background: #16233a; }
+.lta-sb-actions { display: inline-flex; align-items: center; gap: 6px; }
+.lta-sb-chevron { color: var(--ct-9ca3af, #9CA3AF); }
+.lta-sb-row:hover .lta-sb-chevron { color: var(--c-1b3a6b, #1B3A6B); }
+.lta-sb-bar {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin: -16px -16px 0; padding: 10px 16px;
+  background: var(--c-fff, #fff); border-bottom: 1px solid var(--c-e5e7eb, #E5E7EB);
+}
+[data-theme="dark"] .lta-sb-bar { background: #0f172a; border-bottom-color: #2b3b57; }
+.lta-sb-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.lta-sb-title b { font-size: 14px; color: var(--ct-111827, #111827); }
+[data-theme="dark"] .lta-sb-title b { color: #d7e2f3; }
+.lta-sb-dirty { color: var(--ct-d97706, #D97706); font-weight: 600; }
+.lta-sb-switch { min-width: 130px; }
+.lta-sb-bar .lta-sb-total { margin-left: auto; }
+
+/* ── Fixed-height layout: the page itself never scrolls. The template list on the
+      left and the detail card's tab bar stay where they are; only the list of
+      templates and the selected tab's content scroll, each inside its own pane.
+      64px is the app's top bar (as on BomItemsMaster). ── */
+.lta-page { height: calc(100vh - 64px); display: flex; flex-direction: column; overflow: hidden; }
+.lta-head { flex: none; }
+/* minmax(0, 1fr): without an explicit row the grid row sizes to its content, so
+   the right pane grew past the screen and was clipped instead of scrolling. */
+.lta-layout { flex: 1; min-height: 0; align-items: stretch; grid-template-rows: minmax(0, 1fr); }
+.lta-list-card { position: static; min-height: 0; max-height: 100%; overflow: hidden; }
+.lta-list { flex: 1; min-height: 0; max-height: none; }
+.lta-detail { min-height: 0; max-height: 100%; }
+.lta-card--flush { flex: 1; min-height: 0; max-height: 100%; }
+.lta-tabs { flex: none; }
+.lta-detail-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+
+/* ONE vertical scroller. Inside the pane a table no longer caps its own height:
+   a table that scrolled vertically inside a pane that also scrolls (with
+   overscroll-behavior: contain) swallowed the mouse wheel whenever the pointer was
+   over it, so parts of the page "would not scroll". Tables still scroll sideways.
+   What the cap used to keep in view stays pinned to the pane instead: the scope
+   weight total at the bottom, and the open standard BOM's bar at the top. */
+.lta-detail-scroll .lta-table-wrap {
+  max-height: none; min-height: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior: auto;
+}
+.lta-detail-scroll .lta-weight-total {
+  position: sticky; bottom: 0; z-index: 3; box-shadow: 0 -4px 10px rgba(15, 23, 42, .06);
+}
+.lta-detail-scroll .lta-sb-bar { position: sticky; top: 0; z-index: 4; }
+
+/* Narrow screens stack the two panes, so the page scrolls normally again. */
+@media (max-width: 900px) {
+  .lta-page { height: auto; overflow: visible; }
+  .lta-layout { grid-template-rows: none; }
+  .lta-list-card, .lta-detail, .lta-card--flush { max-height: none; }
+  .lta-detail-scroll { overflow: visible; }
+}

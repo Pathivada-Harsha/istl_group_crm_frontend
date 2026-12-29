@@ -2194,3 +2194,13 @@ button:disabled:hover {
   font-weight: 400;
   font-style: italic;
 }
+/* ── Multiple documents per bill ── */
+.bill-file-list { display: flex; flex-direction: column; gap: 6px; }
+.bill-file-removing { opacity: .6; }
+.bill-file-removing .bill-edit-existing-file-info span:first-of-type { text-decoration: line-through; }
+.bill-file-removing-tag {
+  font-size: 10.5px; font-weight: 600; color: var(--ct-b91c1c, #B91C1C);
+  background: var(--c-fef2f2, #FEF2F2); border-radius: 10px; padding: 1px 7px;
+}
+.bill-file-new { border-style: dashed; }
+[data-theme="dark"] .bill-file-removing-tag { background: #2A1212; color: #F87171; }
