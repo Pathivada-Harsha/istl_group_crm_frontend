@@ -321,6 +321,12 @@ function Sidebar({ isOpen, onClose, collapsed, onToggleCollapse }) {
           icon: 'M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z',
         },
         {
+          name: 'Authorized Signatories',
+          path: '/procurement/authorized-signatories',
+          permission: 'PROCUREMENT_AUTHORIZED_SIGNATORIES',
+          icon: 'M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z',
+        },
+        {
           name: 'Bills Received',
           path: '/procurement/bills-recieved',
           permission: 'PROCUREMENT_BILLS_RECEIVED',

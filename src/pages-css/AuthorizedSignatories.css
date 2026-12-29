@@ -1,0 +1,53 @@
+/* Authorized Signatories — reuses the Purchase Orders shell (container, title, modal, buttons) */
+.as-toolbar { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 16px; }
+.as-toolbar .as-search { flex: 1 1 240px; min-width: 200px; padding: 10px 12px; border: 1px solid var(--c-cbd5e1, #cbd5e1); border-radius: 8px; font-size: 14px; background: var(--c-white, #fff); color: inherit; }
+.as-toolbar .as-filter { width: 200px; }
+.as-table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 900px; }
+.as-table th { text-align: left; padding: 10px 12px; font-weight: 600; background: #f8fafc; color: #475569; border-bottom: 1px solid #e2e8f0; white-space: nowrap; }
+.as-table td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+.as-badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+.as-badge.on { background: #dcfce7; color: #166534; }
+.as-badge.off { background: #fee2e2; color: #991b1b; }
+.as-thumb { width: 88px; height: 36px; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 4px; background: #fff; }
+.as-actions { display: flex; gap: 8px; }
+.as-empty { padding: 36px; text-align: center; color: #64748b; }
+.as-upload { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+.as-upload-preview { width: 200px; height: 80px; border: 1px dashed #cbd5e1; border-radius: 6px; display: flex; align-items: center; justify-content: center; background: #fff; }
+.as-upload-preview img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.as-upload-preview span { font-size: 12px; color: #94a3b8; }
+.as-modal-body { padding: 4px 2px; }
+.as-hint { font-size: 12px; color: #64748b; margin-top: 4px; }
+[data-theme="dark"] .as-table th { background: #0f1420; color: #aab4c2; border-color: #2b3445; }
+[data-theme="dark"] .as-table td { border-color: #232b3b; }
+[data-theme="dark"] .as-toolbar .as-search { background: #1b2130; border-color: #3a4456; }
+[data-theme="dark"] .as-thumb, [data-theme="dark"] .as-upload-preview { background: #1b2130; border-color: #3a4456; }
+[data-theme="dark"] .as-badge.on { background: #14351f; color: #86efac; }
+[data-theme="dark"] .as-badge.off { background: #3b1717; color: #fca5a5; }
+
+/* Select User picker */
+.as-user-picker input { width: 100%; box-sizing: border-box; }
+.as-user-list { margin-top: 6px; max-height: 240px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; }
+.as-user-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 8px 12px; border: 0; border-bottom: 1px solid #f1f5f9; background: transparent; cursor: pointer; }
+.as-user-row:last-child { border-bottom: 0; }
+.as-user-row:hover { background: #f1f5f9; }
+.as-user-row.sel { background: #eff6ff; }
+.as-user-selected { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 8px; background: #f8fafc; }
+.as-user-avatar { flex: 0 0 32px; width: 32px; height: 32px; border-radius: 50%; background: #dbeafe; color: #1d4ed8; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+.as-user-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.as-user-name { font-weight: 600; font-size: 13px; color: #0f172a; }
+.as-user-sub { font-size: 12px; color: #64748b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.as-user-none { padding: 14px; text-align: center; font-size: 13px; color: #94a3b8; }
+[data-theme="dark"] .as-user-list { background: #1b2130; border-color: #3a4456; }
+[data-theme="dark"] .as-user-row { border-color: #2b3445; }
+[data-theme="dark"] .as-user-row:hover { background: #232b3b; }
+[data-theme="dark"] .as-user-row.sel { background: #1e2a44; }
+[data-theme="dark"] .as-user-selected { background: #1b2130; border-color: #3a4456; }
+[data-theme="dark"] .as-user-avatar { background: #1e2a44; color: #93c5fd; }
+[data-theme="dark"] .as-user-name { color: #e5e9f0; }
+[data-theme="dark"] .as-user-sub { color: #94a3b8; }
+
+/* Selected-user card: keep the Change button compact and the text readable */
+.as-user-selected { min-height: 52px; }
+.as-user-selected .as-user-main { flex: 1 1 auto; min-width: 0; }
+.as-user-selected .as-user-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.as-user-selected button { flex: 0 0 auto; width: auto !important; min-width: 0; margin: 0; padding: 5px 14px; }

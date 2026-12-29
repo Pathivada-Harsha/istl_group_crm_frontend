@@ -33,6 +33,7 @@ import Documents from "./Pages/Documents";
 import Profile from "./Pages/Profile";
 import SalesOrder from "./Pages/Sales-Order";
 import PurchaseOrders from './Pages/PurchaseOrders';
+import AuthorizedSignatories from './Pages/AuthorizedSignatories';
 import BillsRecieved from "./Pages/BillsRecieptsPage.js";
 import Reports from "./Pages/ProjectReports.js";
 import Users from "./Pages/UsersPage";
@@ -327,6 +328,10 @@ function AppShell({ hideShell }) {
 
           <Route path="/procurement/purchase-orders" element={
             <ProtectedRoute><PurchaseOrders /></ProtectedRoute>
+          } />
+
+          <Route path="/procurement/authorized-signatories" element={
+            <ProtectedRoute><AuthorizedSignatories /></ProtectedRoute>
           } />
 
           <Route path="/procurement/bills-recieved" element={

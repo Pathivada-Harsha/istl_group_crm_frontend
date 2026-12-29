@@ -1,0 +1,13 @@
+.sig-card { display: flex; gap: 16px; align-items: stretch; border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 8px; padding: 12px 14px; margin-top: 10px; }
+.sig-card-info { flex: 1 1 auto; min-width: 0; font-size: 13px; color: #1e293b; line-height: 1.6; }
+.sig-card-info .sig-name { font-weight: 700; font-size: 14px; }
+.sig-card-info .sig-muted { color: #64748b; }
+.sig-card-img { flex: 0 0 170px; display: flex; align-items: center; justify-content: center; border: 1px dashed #cbd5e1; border-radius: 6px; background: #fff; min-height: 70px; padding: 4px; }
+.sig-card-img img { max-width: 100%; max-height: 80px; object-fit: contain; }
+.sig-card-img span { font-size: 11px; color: #94a3b8; }
+.sig-card-note { margin-top: 6px; font-size: 12px; color: #92400e; }
+[data-theme="dark"] .sig-card { background: #0f1420; border-color: #2b3445; }
+[data-theme="dark"] .sig-card-info { color: #e7ecf3; }
+[data-theme="dark"] .sig-card-info .sig-muted { color: #94a1b3; }
+[data-theme="dark"] .sig-card-img { background: #1b2130; border-color: #3a4456; }
+@media (max-width: 640px) { .sig-card { flex-direction: column; } .sig-card-img { flex-basis: auto; } }
